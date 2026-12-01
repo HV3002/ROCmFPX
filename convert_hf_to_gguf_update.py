@@ -208,6 +208,7 @@ pre_computed_hashes = [
     {"name": "k2-horizon", "tokt": TOKENIZER_TYPE.BPE, "repo": "https://huggingface.co/IFM/K2-Horizon-0.9B", "chkhsh": "1f9825a388f700a6b591722f17d470cbbcf10973ece35d2fd14239a14110ae1a"},
     # raon: NFC normalizer + CJK-aware split regex
     {"name": "raon", "tokt": TOKENIZER_TYPE.BPE, "repo": "https://huggingface.co/KRAFTON/Raon-1-mini-preview", "chkhsh": "ffdae2f611dc6903980be2fbb108467cb97376d7d03cd332bb7e2602f87fa1f1"},
+    {"name": "deepseek-v3", "tokt": TOKENIZER_TYPE.BPE, "repo": "https://huggingface.co/baidu/Unlimited-SVG", "chkhsh": "7f0463bbb5a33ce3e20983eff074bf0ae17c91561b5eefbc634c0d788fbad328"},
 ]
 
 
