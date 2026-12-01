@@ -1927,6 +1927,9 @@ class TextModel(ModelBase):
         if chkhsh == "ffdae2f611dc6903980be2fbb108467cb97376d7d03cd332bb7e2602f87fa1f1":
             # ref: https://huggingface.co/KRAFTON/Raon-1-mini-preview
             res = "raon"
+        if chkhsh == "7f0463bbb5a33ce3e20983eff074bf0ae17c91561b5eefbc634c0d788fbad328":
+            # ref: https://huggingface.co/baidu/Unlimited-SVG
+            res = "deepseek-v3"
         if chkhsh == "0ef9807a4087ebef797fc749390439009c3b9eda9ad1a097abbe738f486c01e5":
             # ref: https://huggingface.co/meta-llama/Meta-Llama-3-8B
             res = "llama-bpe"
@@ -2052,9 +2055,6 @@ class TextModel(ModelBase):
             res = "megrez"
         if chkhsh == "877081d19cf6996e2c4ff0e1236341e9b7bde288f5311a56a937f0afbbb3aeb5":
             # ref: https://huggingface.co/deepseek-ai/DeepSeek-V3
-            res = "deepseek-v3"
-        if chkhsh == "7f0463bbb5a33ce3e20983eff074bf0ae17c91561b5eefbc634c0d788fbad328":
-            # ref: https://huggingface.co/baidu/Unlimited-SVG
             res = "deepseek-v3"
         if chkhsh == "b3f499bb4255f8ca19fccd664443283318f2fd2414d5e0b040fbdd0cc195d6c5":
             # ref: https://huggingface.co/deepseek-ai/DeepSeek-R1-Distill-Qwen-1.5B
