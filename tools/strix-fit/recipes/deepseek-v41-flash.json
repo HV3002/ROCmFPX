@@ -1,0 +1,24 @@
+{
+  "name": "DeepSeek-V4.1-Flash",
+  "source": "DeepSeek-V4.1-Flash",
+  "gpu_gib": 97.5,
+  "calibration_text": "calibration.txt",
+  "eval_text": "eval.txt",
+  "chunks": 32,
+  "ctx": 2048,
+  "score": "reap",
+  "builds": [
+    {
+      "name": "IQ1_S_ROCMIQ-E312",
+      "keep": 312,
+      "default_type": "Q8_0",
+      "types": {
+        "ffn_gate_exps": "ROCMIQ1_S",
+        "ffn_up_exps": "ROCMIQ1_S",
+        "ffn_down_exps": "ROCMIQ2_XXS",
+        "per_layer_token_embd": "IQ4_NL"
+      },
+      "ssd_tensors": ["per_layer_token_embd"]
+    }
+  ]
+}
