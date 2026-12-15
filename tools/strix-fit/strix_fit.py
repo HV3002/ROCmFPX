@@ -211,9 +211,9 @@ def rewrite(src: Path, dst: Path, sets: dict[int, list[int]] | None, n_expert: i
         w.add_key_value("split.tensors.count", split[2], GGUFValueType.INT32)
     plan = []
     for t in r.tensors:
-        m = expert_re.match(t.name) if sets is not None else None
+        m = expert_re.match(t.name)
         idx = None
-        if m:
+        if m and sets is not None:
             il = int(m.group(1))
             if il not in sets:
                 raise SystemExit(f"{t.name}: no expert stats for layer {il}")
