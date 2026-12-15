@@ -94,6 +94,37 @@ class StrixFit(unittest.TestCase):
         self.assertEqual(sf.most_experts(tensors, N_EXPERT, build, gpu), 3)
         self.assertEqual(sf.most_experts(tensors, N_EXPERT, build, gpu - 1), 2)
 
+    def test_join(self):
+        data = write_model(self.dir / "b.gguf")
+        w = gguf.GGUFWriter(self.dir / "e.gguf", "deepseek41")
+        w.add_expert_count(N_EXPERT)
+        table = rng.normal(size=(64, N_EMBD)).astype(np.float32)
+        w.add_tensor("per_layer_token_embd.weight", table)
+        w.write_header_to_file()
+        w.write_kv_data_to_file()
+        w.write_tensors_to_file()
+        w.close()
+        (self.dir / "t.jinja").write_text("{{ x }}")
+        out = sf.join([self.dir / "b.gguf", self.dir / "e.gguf"], str(self.dir / "m"), self.dir / "t.jinja")
+        self.assertEqual([p.name for p in out], ["m-00001-of-00002.gguf", "m-00002-of-00002.gguf"])
+        r1, r2 = gguf.GGUFReader(out[0]), gguf.GGUFReader(out[1])
+        for i, r in enumerate((r1, r2)):
+            self.assertEqual(r.fields["split.no"].contents(), i)
+            self.assertEqual(r.fields["split.count"].contents(), 2)
+            self.assertEqual(r.fields["split.tensors.count"].contents(), len(data) + 1)
+            self.assertEqual(r.fields["deepseek41.expert_count"].contents(), N_EXPERT)
+        self.assertEqual(r1.fields["tokenizer.chat_template"].contents(), "{{ x }}")
+        self.assertNotIn("tokenizer.chat_template", r2.fields)
+        np.testing.assert_array_equal(np.asarray(r2.tensors[0].data).reshape(table.shape), table)
+        for t in r1.tensors:
+            np.testing.assert_array_equal(np.asarray(t.data).reshape(data[t.name].shape), data[t.name], t.name)
+        del r1, r2
+        # joining again (parts that already carry split keys) gives the same keys
+        out2 = sf.join(out, str(self.dir / "n"), None)
+        r = gguf.GGUFReader(out2[1])
+        self.assertEqual(r.fields["split.no"].contents(), 1)
+        del r
+
     def test_restart(self):
         (self.dir / "logs").mkdir()
         runs, out, done = self.dir / "runs", self.dir / "out", self.dir / "done"

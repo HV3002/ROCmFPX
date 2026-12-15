@@ -3,6 +3,7 @@
 
   strix_fit.py plan  RECIPE MODEL.gguf            sizes of every build, and the most experts that fit the budget
   strix_fit.py prune STATS KEEP IN.gguf OUT.gguf  drop routed experts (split files: give part 1)
+  strix_fit.py join  PREFIX PART.gguf...           separately made parts (backbone, Engram) as one split model
   strix_fit.py run   RECIPE --work DIR --bin DIR  convert, imatrix, prune, quantize and test; safe to restart
 
 See README.md for the recipe format.
@@ -186,7 +187,10 @@ def choose_experts(stats: Path, keep: int, score: str) -> tuple[dict[int, list[i
     return sets, share, n_expert
 
 
-def rewrite(src: Path, dst: Path, sets: dict[int, list[int]], n_expert: int, expert_re: re.Pattern[str], strict: bool) -> None:
+def rewrite(src: Path, dst: Path, sets: dict[int, list[int]] | None, n_expert: int, expert_re: re.Pattern[str], strict: bool,
+            split: tuple[int, int, int] | None = None, extra_kv: dict[str, str] | None = None) -> None:
+    """Copy src to dst keeping only the experts in sets (None: keep everything). split = (index, count, total tensors)
+    writes the split.* keys, so separately made parts load as one model; extra_kv adds string keys."""
     r = gguf.GGUFReader(src)
     arch_field = r.fields.get("general.architecture")
     arch = arch_field.contents() if arch_field is not None else ""
@@ -194,14 +198,20 @@ def rewrite(src: Path, dst: Path, sets: dict[int, list[int]], n_expert: int, exp
     w.kv_data[0].pop("general.architecture", None)  # copied with the other fields, in source order
     w.data_alignment = r.alignment
     for key, field in r.fields.items():
-        if key.startswith("GGUF."):
+        if key.startswith("GGUF.") or (split and key.startswith("split.")) or key in (extra_kv or {}):
             continue
-        val = len(next(iter(sets.values()))) if key == f"{arch}.expert_count" else field.contents()
+        val = len(next(iter(sets.values()))) if sets and key == f"{arch}.expert_count" else field.contents()
         sub = field.types[-1] if field.types[0] == GGUFValueType.ARRAY else None
         w.add_key_value(key, val, field.types[0], sub_type=sub)
+    for key, val in (extra_kv or {}).items():
+        w.add_key_value(key, val, GGUFValueType.STRING)
+    if split:
+        w.add_key_value("split.no", split[0], GGUFValueType.UINT16)
+        w.add_key_value("split.count", split[1], GGUFValueType.UINT16)
+        w.add_key_value("split.tensors.count", split[2], GGUFValueType.INT32)
     plan = []
     for t in r.tensors:
-        m = expert_re.match(t.name)
+        m = expert_re.match(t.name) if sets is not None else None
         idx = None
         if m:
             il = int(m.group(1))
@@ -210,7 +220,7 @@ def rewrite(src: Path, dst: Path, sets: dict[int, list[int]], n_expert: int, exp
             if t.data.shape[0] != n_expert:
                 raise SystemExit(f"{t.name}: expert axis {t.data.shape[0]} != {n_expert}")
             idx = np.asarray(sets[il])
-        elif strict and re.match(r"blk\.\d+\..*(exp|gate_inp)", t.name) and n_expert in t.shape and "shexp" not in t.name:
+        elif strict and sets is not None and re.match(r"blk\.\d+\..*(exp|gate_inp)", t.name) and n_expert in t.shape and "shexp" not in t.name:
             raise SystemExit(f"{t.name}: looks like a per-expert tensor, but is not in EXPERT_RE")
         shape = t.data.shape if idx is None else (len(idx), *t.data.shape[1:])
         n_bytes = int(t.n_bytes) if idx is None else int(t.n_bytes) // n_expert * len(idx)
@@ -238,6 +248,29 @@ def prune(stats: Path, keep: int, score: str, model: Path, out: Path, imatrix: l
     for s, d in zip(src, dst):
         rewrite(s, d, sets, n_expert, EXPERT_RE, strict=True)
         print(f"{d.name}: {s.stat().st_size / GIB:.2f} -> {d.stat().st_size / GIB:.2f} GiB", flush=True)
+
+
+def join(parts: list[Path], prefix: str, template: Path | None) -> list[Path]:
+    """Write parts (single GGUF files made separately, e.g. a backbone and an Engram table) as one split model
+    PREFIX-0000i-of-0000n.gguf. Keys come from the first part; a part that is already a split is rewritten."""
+    n = len(parts)
+    total = sum(len(gguf.GGUFReader(p).tensors) for p in parts)
+    extra = {}
+    if template:
+        kv, _ = read_header(parts[0])
+        if "tokenizer.chat_template" not in kv:
+            extra["tokenizer.chat_template"] = template.read_text(encoding="utf-8")
+    out = []
+    for i, p in enumerate(parts):
+        d = Path(f"{prefix}-{i + 1:05d}-of-{n:05d}.gguf")
+        rewrite(p, d, None, 0, EXPERT_RE, strict=False, split=(i, n, total), extra_kv=extra if i == 0 else None)
+        print(f"{d.name}: {d.stat().st_size / GIB:.2f} GiB", flush=True)
+        out.append(d)
+    return out
+
+
+def cmd_join(a: argparse.Namespace) -> None:
+    join([Path(p) for p in a.parts], a.prefix, Path(a.add_template) if a.add_template else None)
 
 
 def cmd_prune(a: argparse.Namespace) -> None:
@@ -384,6 +417,11 @@ def main() -> None:
     p.add_argument("--imatrix", nargs=2, metavar=("IN", "OUT"))
     p.add_argument("--keep-file")
     p.set_defaults(func=cmd_prune)
+    p = sub.add_parser("join", help="write separately made parts (backbone, Engram) as one split model")
+    p.add_argument("prefix", help="output name without -00001-of-0000N.gguf")
+    p.add_argument("parts", nargs="+")
+    p.add_argument("--add-template", help="add tokenizer.chat_template from this file if the first part has none")
+    p.set_defaults(func=cmd_join)
     p = sub.add_parser("run")
     p.add_argument("recipe")
     p.add_argument("--work", required=True)

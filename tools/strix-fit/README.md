@@ -12,6 +12,9 @@ python tools/strix-fit/strix_fit.py plan recipe.json model.gguf
 python tools/strix-fit/strix_fit.py run recipe.json --work /data/job --bin build/bin --threads 32
 python tools/strix-fit/strix_fit.py run recipe.json --work /data/job --bin build/bin --dry-run   # only print the commands
 
+# separately made parts (for example backbone + Engram table) as one split model
+python tools/strix-fit/strix_fit.py join out/Model-E312 backbone-E312.gguf engram-iq4_nl.gguf --add-template chat_template.jinja
+
 # only the pruning
 python tools/strix-fit/strix_fit.py prune expert-stats.tsv 312 full.gguf pruned.gguf --score reap --imatrix full.imatrix.gguf pruned.imatrix.gguf
 ```
@@ -20,7 +23,9 @@ python tools/strix-fit/strix_fit.py prune expert-stats.tsv 312 full.gguf pruned.
 
 ## Recipe
 
-See `recipes/deepseek-v41-flash.json`.
+See `recipes/deepseek-v41-flash.json` (1017) and `recipes/deepseek-v41-flash-1214.json` (1214: the same build plus a
+layer-dependent one: 2-bit down projections in the first and last 8 layers, 1.5-bit in the middle, and more experts in
+the same memory). The order of `types` matters: the first matching pattern wins, as in `llama-quantize`.
 
 | Key | Meaning |
 |---|---|
@@ -34,9 +39,23 @@ See `recipes/deepseek-v41-flash.json`.
 
 The best score depends on the model. `reap` worked for DeepSeek-V4.1-Flash (312 of 384 experts, 96.4% of the routing weight kept). On Ergo it kept only 42.5% of the routed tokens (100 of 256 experts), against 68.7% for `freq`, and that `reap` build was unusable. Check the "routed share kept" line before quantizing.
 
+## Machines with little disk
+
+DeepSeek-V4.1-Flash needs about 476 GB for the source and 508 GB for the converted model. When both do not fit, convert
+in stages and delete as you go (`DSV41_PART` in `conversion/deepseek41.py`):
+
+1. `DSV41_PART=engram convert_hf_to_gguf.py SRC --outtype bf16 --outfile engram.gguf` writes only the Engram table (203 GB).
+2. Move the small Engram tensors (gate and kv projections) out of the two Engram shards and delete the shards (203 GB free again).
+3. `llama-quantize --allow-requantize --tensor-type per_layer_token_embd=iq4_nl engram.gguf engram-q.gguf Q8_0` (111 GB), delete engram.gguf.
+4. `DSV41_PART=backbone convert_hf_to_gguf.py ...` writes everything else (305 GB); then the source can go.
+5. Quantize the backbone with all experts, `prune` the quantized file, then `join` it with the Engram part.
+
+The peak stays near 700 GB instead of about 1.2 TB. Pruning after quantizing costs about 20% more quantize time, but
+one backbone serves builds with different expert counts.
+
 ## Limits
 
-- `run` needs the full model as one GGUF file; `prune` also takes split files.
+- `run` needs the full model as one GGUF file; `prune` also takes split files; for little disk see above.
 - Separate experts only (`ffn_*_exps`). A per-expert tensor with an unknown name stops the pruning.
 - `plan` does not count the `.scale` tensors (150 KB for DeepSeek-V4.1-Flash), the context or compute buffers.
 
