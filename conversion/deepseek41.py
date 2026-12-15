@@ -123,7 +123,10 @@ class DeepseekV41Model(DeepseekV4Model):
     F32. DSpark (mtp.*) is not converted here (--dspark, DeepseekV41DSparkModel); the vision tower goes to an mmproj
     (--mmproj, DeepseekV41VisionModel).
     The Engram tables of all layers are written as one per_layer_token_embd (rows concatenated in layer order) with
-    the PLE keys of qwen4exp: absolute head offsets and bucket counts, so the runtime can read it lazily."""
+    the PLE keys of qwen4exp: absolute head offsets and bucket counts, so the runtime can read it lazily.
+    DSV41_PART=engram writes only that table, DSV41_PART=backbone everything else (both files keep all keys), so a
+    machine without room for the source and the whole converted model can convert, quantize and delete in stages;
+    tools/strix-fit joins the quantized parts into one split model."""
     model_arch = gguf.MODEL_ARCH.DEEPSEEK41
     supports_mtp_export = False
 
@@ -151,6 +154,9 @@ class DeepseekV41Model(DeepseekV4Model):
     @classmethod
     def filter_tensors(cls, item: tuple[str, Callable[[], Tensor]]) -> tuple[str, Callable[[], Tensor]] | None:
         if item[0].startswith("vision."):
+            return None
+        part = os.environ.get("DSV41_PART", "")
+        if part and (part == "engram") != (cls._ENGRAM_EMBED_RE.match(item[0]) is not None):
             return None
         return super().filter_tensors(item)
 
@@ -278,11 +284,12 @@ class DeepseekV41Model(DeepseekV4Model):
 
     def generate_extra_tensors(self) -> Iterable[tuple[str, Tensor]]:
         if not self._dsv4_mxfp4_generated:
-            for bid in range(self.block_count):
+            part = os.environ.get("DSV41_PART", "")
+            for bid in (range(self.block_count) if part != "engram" else []):
                 self._write_mxfp4_experts(bid, "w1", gguf.MODEL_TENSOR.FFN_GATE_EXP)
                 self._write_mxfp4_experts(bid, "w2", gguf.MODEL_TENSOR.FFN_DOWN_EXP)
                 self._write_mxfp4_experts(bid, "w3", gguf.MODEL_TENSOR.FFN_UP_EXP)
-            if self.hparams.get("engram_layer_ids"):
+            if self.hparams.get("engram_layer_ids") and part != "backbone":
                 self._write_engram_tables(list(self.hparams["engram_layer_ids"]))
             self._dsv4_mxfp4_generated = True
         return ()
