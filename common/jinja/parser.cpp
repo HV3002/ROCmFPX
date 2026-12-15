@@ -488,11 +488,16 @@ private:
         statements args;
         while (!is(token::close_paren)) {
             statement_ptr arg;
-            // unpacking: *expr
+            // unpacking: *expr (positional) or **expr (keyword arguments from a mapping)
             if (peek().t == token::multiplicative_binary_operator && peek().value == "*") {
                 size_t start_pos = current;
                 ++current; // consume *
-                arg = mk_stmt<spread_expression>(start_pos, parse_expression());
+                bool kwargs = false;
+                if (peek().t == token::multiplicative_binary_operator && peek().value == "*") {
+                    ++current; // consume the second *
+                    kwargs = true;
+                }
+                arg = mk_stmt<spread_expression>(start_pos, parse_expression(), kwargs);
             } else {
                 arg = parse_expression();
                 if (is(token::equals)) {

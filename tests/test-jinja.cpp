@@ -2219,6 +2219,24 @@ static void test_object_methods(testing & t) {
         "{\"a\": 3, \"b\": 1, \"c\": 2}"
     );
 
+    test_template(t, "dict with ** keyword unpacking",
+        "{% set o = dict({'a': 1}, **{'b': 2, 'c': 3}) %}{{ o|tojson }}",
+        json::object(),
+        "{\"a\": 1, \"b\": 2, \"c\": 3}"
+    );
+
+    test_template(t, "dict update in a loop with ** (DeepSeek-V4.1-Flash-1214 template)",
+        "{%- set s = namespace(d={}) -%}{%- for k, v in fn.items() if k != 'namespace' -%}{%- set s.d = dict(s.d, **{k: v}) -%}{%- endfor -%}{{ s.d|tojson }}",
+        {{"fn", {{"name", "f"}, {"namespace", "x"}, {"description", "d"}}}},
+        "{\"name\": \"f\", \"description\": \"d\"}"
+    );
+
+    test_template(t, "macro call with * and ** unpacking",
+        "{%- macro m(a, b, c=0) -%}{{ a }}{{ b }}{{ c }}{%- endmacro -%}{{ m(*[1, 2], **{'c': 3}) }}",
+        json::object(),
+        "123"
+    );
+
     test_template(t, "dict from kwargs",
         "{% set o = dict(a=3, b=1, c=2) %}{{ o|tojson }}",
         json::object(),

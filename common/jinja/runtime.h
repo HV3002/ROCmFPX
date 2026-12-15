@@ -630,7 +630,8 @@ struct keyword_argument_expression : public expression {
 
 struct spread_expression : public expression {
     statement_ptr argument;
-    explicit spread_expression(statement_ptr && argument) : argument(std::move(argument)) {
+    bool kwargs; // **mapping instead of *iterable
+    explicit spread_expression(statement_ptr && argument, bool kwargs = false) : argument(std::move(argument)), kwargs(kwargs) {
         chk_type<expression>(this->argument);
     }
     std::string type() const override { return "SpreadExpression"; }
