@@ -50,6 +50,10 @@ in stages and delete as you go (`DSV41_PART` in `conversion/deepseek41.py`):
 4. `DSV41_PART=backbone convert_hf_to_gguf.py ...` writes everything else (305 GB); then the source can go.
 5. Quantize the backbone with all experts, `prune` the quantized file, then `join` it with the Engram part.
 
+Quantize the backbone with an importance matrix that holds only the expert entries: the full one also has entries for the
+grouped `attn_output_a` (8 groups of 4096), which the converter stores as one 2D tensor, so `llama-quantize` stops with
+"imatrix size 32768 is different from tensor size 4096". Those tensors are Q8_0 and do not use the importance matrix anyway.
+
 The peak stays near 700 GB instead of about 1.2 TB. Pruning after quantizing costs about 20% more quantize time, but
 one backbone serves builds with different expert counts.
 
