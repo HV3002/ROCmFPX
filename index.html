@@ -73,7 +73,7 @@ footer { border-top: 1px solid var(--line); margin-top: 32px; padding: 22px 0 40
     <a class="brand" href="./">ROCm<span>FPX</span></a>
     <nav>
       <a href="#poll">Poll</a>
-      <a href="https://github.com/HarshaVardhan3002/ROCmFPX">GitHub</a>
+      <a href="https://github.com/HV3002/ROCmFPX">GitHub</a>
       <a href="https://huggingface.co/Harsha001">Models</a>
     </nav>
   </div>
@@ -112,7 +112,7 @@ footer { border-top: 1px solid var(--line); margin-top: 32px; padding: 22px 0 40
         <span class="tag">research</span>
         <h3>New ROCmFPX low-bit formats</h3>
         <p>About 2.1 bits per weight and below, built for AMD kernels. Early work.</p>
-        <a href="https://github.com/HarshaVardhan3002/ROCmFPX">Watch the repository</a>
+        <a href="https://github.com/HV3002/ROCmFPX">Watch the repository</a>
       </div>
     </div>
   </section>
@@ -126,18 +126,18 @@ footer { border-top: 1px solid var(--line); margin-top: 32px; padding: 22px 0 40
         <p>Frontier-size MoE models (DeepSeek, MiniMax, GLM, big Qwen) cut and quantized to 1 to 2 bits so they run in 128 GB. More knowledge, some quality loss, lower speed.</p>
         <div class="count" data-n>–</div>
         <div class="bar"><i></i></div>
-        <a class="btn" href="https://github.com/HarshaVardhan3002/ROCmFPX/issues/1#issuecomment-6437562844">I'm interested: vote on GitHub</a>
+        <a class="btn" href="https://github.com/HV3002/ROCmFPX/issues/1#issuecomment-6437562844">I'm interested: vote on GitHub</a>
       </div>
       <div class="opt" id="optB">
         <h3>Smaller models, done well</h3>
         <p>Models that already fit (up to about 120B) at 4 to 8 bits, with the best quality and speed on AMD.</p>
         <div class="count" data-n>–</div>
         <div class="bar"><i></i></div>
-        <a class="btn" href="https://github.com/HarshaVardhan3002/ROCmFPX/issues/1#issuecomment-6437563098">I'm interested: vote on GitHub</a>
+        <a class="btn" href="https://github.com/HV3002/ROCmFPX/issues/1#issuecomment-6437563098">I'm interested: vote on GitHub</a>
       </div>
     </div>
     <p class="small" id="pollStatus" style="margin-top:12px">Loading live counts…</p>
-    <p class="small">Want a specific model? <a href="https://github.com/HarshaVardhan3002/ROCmFPX/issues/1">Reply on the poll</a> with its Hugging Face link.</p>
+    <p class="small">Want a specific model? <a href="https://github.com/HV3002/ROCmFPX/issues/1">Reply on the poll</a> with its Hugging Face link.</p>
   </section>
 
   <section>
@@ -174,7 +174,7 @@ if (BMC_URL) {
 }
 
 // Live poll counts: 👍 reactions on the two option comments of issue #1.
-const API = "https://api.github.com/repos/HarshaVardhan3002/ROCmFPX/issues/comments/";
+const API = "https://api.github.com/repos/HV3002/ROCmFPX/issues/comments/";
 const OPTS = { optA: 6437562844, optB: 6437563098 };
 (async () => {
   const status = document.getElementById("pollStatus");
@@ -194,7 +194,7 @@ const OPTS = { optA: 6437562844, optB: 6437563098 };
     }
     status.textContent = total ? total + " votes so far. Counts update when you reload." : "No votes yet. Be the first.";
   } catch (e) {
-    status.innerHTML = 'Could not load the live counts right now. <a href="https://github.com/HarshaVardhan3002/ROCmFPX/issues/1">See them on GitHub</a>.';
+    status.innerHTML = 'Could not load the live counts right now. <a href="https://github.com/HV3002/ROCmFPX/issues/1">See them on GitHub</a>.';
   }
 })();
 </script>
