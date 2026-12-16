@@ -21,7 +21,7 @@ Built on current upstream llama.cpp and tested on AMD Strix Halo (Radeon 8060S, 
 ## Quick start
 
 ```sh
-git clone https://github.com/HarshaVardhan3002/ROCmFPX
+git clone https://github.com/HV3002/ROCmFPX
 cd ROCmFPX
 
 # Vulkan (recommended on Strix Halo: all the fast kernels below are Vulkan kernels)
