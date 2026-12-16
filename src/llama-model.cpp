@@ -1909,6 +1909,16 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
                 }
             }
         }
+
+        // models that copy their layers in load_arch_tensors() did so before the scales were loaded (nanbeige, hrm-text)
+        for (int i = 1; i < n_layer_all; ++i) {
+            for (int src = 0; src < i; ++src) {
+                if (layers[i].wo && layers[i].wo == layers[src].wo && layers[i].ffn_down && layers[i].ffn_down == layers[src].ffn_down) {
+                    layers[i] = layers[src];
+                    break;
+                }
+            }
+        }
     }
 
     ml.done_getting_tensors();
