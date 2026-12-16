@@ -266,7 +266,7 @@ Earlier runs, still valid for the code they cover:
 
 ## Branches
 
-`main` holds everything above. The model branches (`hy4-flash`, `inkling2-mini`, `kolibri-1.1`, `raon-1-nano`, `rocmfpx-gptq-v2`, `rocmfpx-sub2`) are merged into it and stay on GitHub only so that older model cards keep working.
+`main` holds everything above, so build that one. The old model branches (`hy4-flash`, `inkling2-mini`, `kolibri-1.1`, `raon-1-nano`, `rocmfpx-gptq-v2`, `rocmfpx-sub2`) were merged into it and removed.
 
 ## Credits
 

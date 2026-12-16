@@ -1,6 +1,6 @@
 # rocmiq-gptq: GPTQ encoder for ROCmIQ2_XXS and ROCmIQ1_S
 
-Research tools for the two sub-2.5 bpw formats on the `rocmfpx-sub2` branch:
+Research tools for the two sub-2.5 bpw formats:
 
 | Type | ggml id | Bits per weight | Block (256 weights) |
 |---|---:|---:|---|
