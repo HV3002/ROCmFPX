@@ -1629,13 +1629,23 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
         }
     }
 
-    // resolve AUTO on systems without mmap support (e.g. iGPUs): fall back to OFF; see #28160
-    if (ml.lazy.mode == LLAMA_LAZY_MODE_AUTO) {
+    // resolve AUTO on systems without mmap support (e.g. iGPUs) unless mmap is in use; see #28160, #31943
+    // tables stay resident there (faster prompt processing), except those that would take more than half of the RAM
+    if (ml.lazy.mode == LLAMA_LAZY_MODE_AUTO && !ml.use_mmap) {
         for (const auto & dev : devices) {
             ggml_backend_dev_props props;
             ggml_backend_dev_get_props(dev.dev, &props);
             if (!props.caps.mmap_support) {
-                ml.lazy.mode = LLAMA_LAZY_MODE_OFF;
+                size_t ram_free  = 0;
+                size_t ram_total = 0;
+                if (ggml_backend_dev_t dev_cpu = ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU)) {
+                    ggml_backend_dev_memory(dev_cpu, &ram_free, &ram_total);
+                }
+                if (ram_total == 0) {
+                    ml.lazy.mode = LLAMA_LAZY_MODE_OFF;
+                } else {
+                    ml.lazy.auto_min_size = std::max(ml.lazy.auto_min_size, ram_total/2);
+                }
                 break;
             }
         }
