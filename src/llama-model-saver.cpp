@@ -25,6 +25,7 @@ bool llama_model_saver_supports_arch(llm_arch arch) {
         case LLM_ARCH_CLEF: // the head tensors are not saved
         case LLM_ARCH_VLLM_DECISION2:
         case LLM_ARCH_MAYA2: // the cb0 head is smaller than the vocab
+        case LLM_ARCH_NEMOCHONK:
             return false;
         default:
             return true;

@@ -72,6 +72,7 @@ enum llama_vocab_pre_type {
     LLAMA_VOCAB_PRE_TYPE_K2_HORIZON        = 61,
     LLAMA_VOCAB_PRE_TYPE_FLINT             = 62,
     LLAMA_VOCAB_PRE_TYPE_RAON              = 63,
+    LLAMA_VOCAB_PRE_TYPE_TEKKEN_NUM3       = 64,
 };
 
 struct LLM_KV;
