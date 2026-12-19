@@ -49,6 +49,8 @@ class Qwen4ExpTextModel(_Qwen35MRopeMixin, _LinearAttentionVReorderBase):
     def dequant_model(self):
         # FP8 checkpoints: all n-gram shards share one scale, stored under the parent module name
         # there is no "ngram_embedding.weight", so the generic FP8 pass drops it or cannot map it
+        from .base import LazyTorchTensor
+
         for name in list(self.model_tensors):
             if name.endswith(".ngram_embedding.weight_scale"):
                 scale = LazyTorchTensor.to_eager(self.model_tensors.pop(name)()).float().flatten()
@@ -79,12 +81,6 @@ class Qwen4ExpTextModel(_Qwen35MRopeMixin, _LinearAttentionVReorderBase):
                 if json.load(f).get("model", {}).get("ignore_merges"):
                     res = "qwen4"
         return res
-
-    def _has_fp8_source_scale(self, name: str) -> bool:
-        if ".ngram_embedding.shard_" in name:
-            prefix = name.split(".ngram_embedding.shard_")[0]
-            return prefix + ".ngram_embedding.weight_scale" in self.model_tensors or self._ple_scale is not None
-        return super()._has_fp8_source_scale(name)
 
     @classmethod
     def filter_tensors(cls, item):
@@ -251,7 +247,10 @@ class Qwen4ExpTextModel(_Qwen35MRopeMixin, _LinearAttentionVReorderBase):
 
             # a fresh lazy tensor every call, or to_eager() memoizes every shard
             eager = LazyTorchTensor.to_eager(self.model_tensors[name]())
-            return eager.to(torch.float32).contiguous().numpy()
+            data = eager.to(torch.float32)
+            if self._ple_scale is not None:
+                data = data * self._ple_scale
+            return data.contiguous().numpy()
         return load
 
     def prepare_tensors(self):
