@@ -183,6 +183,7 @@ enum llm_arch {
     LLM_ARCH_SENSENOVA_LOOP,
     LLM_ARCH_K2_HORIZON,
     LLM_ARCH_BEAM,
+    LLM_ARCH_ERGO,
     LLM_ARCH_KOLIBRI1,
     LLM_ARCH_RICURSIVE,
     LLM_ARCH_INKLING2,
@@ -620,6 +621,7 @@ enum llm_tensor {
     LLM_TENSOR_FFN_LATENT_UP_NORM,
     LLM_TENSOR_FFN_PRE_EXP_NORM,
     LLM_TENSOR_FFN_POST_EXP_NORM,
+    LLM_TENSOR_FFN_POST_SHEXP_NORM,
     LLM_TENSOR_FFN_RESID_ALPHA,
     LLM_TENSOR_FFN_RESID_BETA,
     LLM_TENSOR_ATTN_Q_NORM,
@@ -675,6 +677,8 @@ enum llm_tensor {
     LLM_TENSOR_ATTN_RES_SCORE,      // kimi-k3: fused res_norm*res_proj (pre-attn)
     LLM_TENSOR_FFN_RES_SCORE,       // kimi-k3: fused res_norm*res_proj (pre-ffn)
     LLM_TENSOR_OUTPUT_RES_SCORE,    // kimi-k3: fused res_norm*res_proj (final)
+    LLM_TENSOR_ATTN_RESID_SCALE,    // ergo: residual scale (attn)
+    LLM_TENSOR_FFN_RESID_SCALE,     // ergo: residual scale (ffn)
     LLM_TENSOR_FFN_ROUTED_DOWN,     // kimi-k3: latent MoE down
     LLM_TENSOR_FFN_ROUTED_UP,       // kimi-k3: latent MoE up
     LLM_TENSOR_FFN_ROUTED_NORM,     // kimi-k3: latent MoE norm
