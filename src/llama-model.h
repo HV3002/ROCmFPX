@@ -691,6 +691,12 @@ struct llama_layer {
     struct ggml_tensor * hc_ffn_up      = nullptr;
     struct ggml_tensor * hc_ffn_inject  = nullptr;
 
+    // qwen4exp: matmuls that read the same input, stored as one weight [a | b]
+    struct ggml_tensor * hc_attn_down_inject = nullptr;
+    struct ggml_tensor * hc_ffn_down_inject  = nullptr;
+    struct ggml_tensor * wqkv_z              = nullptr; // [qkv | gate]
+    struct ggml_tensor * ssm_beta_alpha_cat  = nullptr; // [beta | alpha]
+
     struct ggml_tensor * ple_key        = nullptr;
     struct ggml_tensor * ple_value      = nullptr;
     struct ggml_tensor * ple_norm_key   = nullptr;
@@ -802,6 +808,9 @@ struct llama_model {
     llama_prec_policy prec_policy;
 
     llama_hadamard hdmd;
+
+    // ".scale" of each FFN weight, for graphs that do not pass it to build_ffn / build_moe_ffn
+    std::unordered_map<const ggml_tensor *, ggml_tensor *> ffn_scales;
 
     // see llama_model_set_attn_rot
     bool attn_rot = true;

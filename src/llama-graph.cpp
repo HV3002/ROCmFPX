@@ -1629,6 +1629,7 @@ llm_graph_context::llm_graph_context(const llm_graph_params & params) :
     moe_cache        (params.moe_cache),
     prec_policy      (params.prec_policy),
     hdmd             (params.hdmd),
+    ffn_scales       (params.ffn_scales),
     samplers         (params.samplers),
     cb_func          (params.cb),
     res              (params.res),
@@ -1680,6 +1681,16 @@ ggml_tensor * llm_graph_context::build_hadamard_input(
     x = llama_mul_mat_hadamard(ctx0, x, t.rot);
     res->set_hdmd_input(cur, t.rot, x);
     return x;
+}
+
+ggml_tensor * llm_graph_context::find_ffn_scale(const ggml_tensor * w, ggml_tensor * s) const {
+    if (w && !s && ffn_scales) {
+        const auto it = ffn_scales->find(w);
+        if (it != ffn_scales->end()) {
+            return it->second;
+        }
+    }
+    return s;
 }
 
 ggml_tensor * llm_graph_context::build_lora_mm(
@@ -2038,6 +2049,11 @@ ggml_tensor * llm_graph_context::build_ffn(
      llm_ffn_op_type   type_op,
    llm_ffn_gate_type   type_gate,
                  int   il) const {
+    // a graph that does not pass a weight's ".scale" still gets it applied
+    up_s   = find_ffn_scale(up,   up_s);
+    gate_s = find_ffn_scale(gate, gate_s);
+    down_s = find_ffn_scale(down, down_s);
+
     // NVFP4 support is currently restricted to
     // 1) LORA absence (*_s would be applied after LORA residual, which is incorrect)
     // 2) bias absense (*_s would be applied after bias addition, which is incorrect)
@@ -2328,6 +2344,11 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
                float   post_exp_norm_eps) const {
     const int64_t n_embd   = cur->ne[0];
     const int64_t n_tokens = cur->ne[1];
+    // a graph that does not pass a weight's ".scale" still gets it applied
+    up_exps_s   = find_ffn_scale(up_exps,   up_exps_s);
+    gate_exps_s = find_ffn_scale(gate_exps, gate_exps_s);
+    down_exps_s = find_ffn_scale(down_exps, down_exps_s);
+
     const bool weight_before_ffn = arch == LLM_ARCH_LLAMA4; // for llama4, we apply the sigmoid-ed weights before the FFN
 
     ggml_tensor * logits = nullptr;

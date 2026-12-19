@@ -818,6 +818,7 @@ struct llm_graph_params {
     const llama_prec_policy * prec_policy = nullptr;
 
     const llama_hadamard * hdmd = nullptr;
+    const std::unordered_map<const ggml_tensor *, ggml_tensor *> * ffn_scales = nullptr;
 
     std::map<llama_seq_id, llama_sampler *> samplers;
 
@@ -1076,6 +1077,7 @@ struct llm_graph_context {
     const llama_prec_policy * prec_policy;
 
     const llama_hadamard * hdmd;
+    const std::unordered_map<const ggml_tensor *, ggml_tensor *> * ffn_scales;
 
     std::map<llama_seq_id, llama_sampler *> samplers;
 
@@ -1113,6 +1115,9 @@ struct llm_graph_context {
     ggml_tensor * build_hadamard_input(
               ggml_tensor * w,
               ggml_tensor * cur) const;
+
+    // the ".scale" of an FFN weight: `s` if the graph passes one, else the one loaded for `w`
+    ggml_tensor * find_ffn_scale(const ggml_tensor * w, ggml_tensor * s) const;
 
     // do mat_mul, while optionally apply lora and per-tensor scale
     ggml_tensor * build_lora_mm(

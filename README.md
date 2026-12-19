@@ -268,6 +268,8 @@ Earlier runs, still valid for the code they cover:
 
 `main` holds everything above, so build that one. The old model branches (`hy4-flash`, `inkling2-mini`, `kolibri-1.1`, `raon-1-nano`, `rocmfpx-gptq-v2`, `rocmfpx-sub2`) were merged into it and removed.
 
+`main` also runs the models that first shipped on their own branches: Qwen4 (`qwen4`), Unlimited-SVG (`unlimited-svg`), EKA-1 (`eka-1`) and Amazon Ergo (`ergo`). Those branches stay up so older instructions keep working, but new builds should use `main`.
+
 ## Credits
 
 - [llama.cpp](https://github.com/ggml-org/llama.cpp) and ggml by Georgi Gerganov and contributors.

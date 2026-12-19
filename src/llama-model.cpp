@@ -1951,6 +1951,25 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
             strcmp(output->name, tok_embd->name) == 0 &&
             output->type == GGML_TYPE_NVFP4 &&
             (output_s || output_in_s)));
+    for (const auto & layer : layers) {
+        const std::pair<const ggml_tensor *, ggml_tensor *> pairs[] = {
+            { layer.ffn_up,         layer.ffn_up_s         },
+            { layer.ffn_gate,       layer.ffn_gate_s       },
+            { layer.ffn_down,       layer.ffn_down_s       },
+            { layer.ffn_up_shexp,   layer.ffn_up_shexp_s   },
+            { layer.ffn_gate_shexp, layer.ffn_gate_shexp_s },
+            { layer.ffn_down_shexp, layer.ffn_down_shexp_s },
+            { layer.ffn_up_exps,    layer.ffn_up_exps_s    },
+            { layer.ffn_gate_exps,  layer.ffn_gate_exps_s  },
+            { layer.ffn_down_exps,  layer.ffn_down_exps_s  },
+        };
+        for (const auto & [w, s] : pairs) {
+            if (w && s) {
+                ffn_scales.emplace(w, s);
+            }
+        }
+    }
+
     // populate tensors_by_name
     for (auto & [_, ctx_ptr] : ml.ctx_map) {
         for (auto * cur = ggml_get_first_tensor(ctx_ptr.get()); cur != NULL; cur = ggml_get_next_tensor(ctx_ptr.get(), cur)) {

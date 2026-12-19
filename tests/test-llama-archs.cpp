@@ -992,6 +992,9 @@ static bool arch_supported(const llm_arch arch) {
     if (arch == LLM_ARCH_INKLING2) {
         return false; // needs its own fixture keys (rel extent, conv kernel, ...); checked against PyTorch by tools/inkling2
     }
+    if (arch == LLM_ARCH_EKA) {
+        return false; // needs its own fixture (per layer mixer pattern with MLA and Mamba-2 keys); checked against PyTorch
+    }
     if (arch == LLM_ARCH_GEMMA4 || arch == LLM_ARCH_GEMMA4_ASSISTANT) {
         return false; // FIXME @ngxson
     }
