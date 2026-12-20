@@ -3234,8 +3234,12 @@ void ggml_vk_load_shaders(vk_device& device, vk_pipeline requested) {
                     ggml_vk_create_pipeline(device, device->pipeline_expert_glu[1][TYPE], "mul_mat_vec_id_" #NAME "_q8_1_f32_expert_glu_short", \
                         mul_mat_vec_id_ ## NAME ## _q8_1_f32_expert_glu_len, mul_mat_vec_id_ ## NAME ## _q8_1_f32_expert_glu_data, "main", mul_mat_vec_id_num_bindings + 1, \
                         sizeof(vk_mat_vec_id_push_constants), {er_short, 1, 1}, {device->subgroup_size, er_short}, 1, true, true, device->subgroup_size); \
+                    ggml_vk_create_pipeline(device, device->pipeline_expert_dense[TYPE], "mul_mat_vec_" #NAME "_q8_1_f32_expert", \
+                        mul_mat_vec_ ## NAME ## _q8_1_f32_expert_len, mul_mat_vec_ ## NAME ## _q8_1_f32_expert_data, "main", mul_mat_vec_num_bindings, \
+                        sizeof(vk_mat_vec_push_constants), {er, 1, 1}, {device->subgroup_size, er}, 1, true, true, device->subgroup_size); \
                 }
                 CREATE_EXPERT(GGML_TYPE_ROCMIQ2_XXS, rocmiq2_xxs)
+                CREATE_EXPERT(GGML_TYPE_ROCMIQ1_S, rocmiq1_s)
                 CREATE_EXPERT(GGML_TYPE_IQ3_XXS, iq3_xxs)
 #undef CREATE_EXPERT
             } else {
@@ -7041,7 +7045,12 @@ static void ggml_vk_mul_mat_vec_q_f16(ggml_backend_vk_context * ctx, vk_context&
 
     const ggml_type y_kernel_type = widen_bf16 ? GGML_TYPE_F32 : src1->type;
     const bool f16_f32_kernel = y_kernel_type == GGML_TYPE_F32;
-    bool quantize_y = ctx->device->integer_dot_product && src1->type == GGML_TYPE_F32 && ggml_is_contiguous(src1) && !y_non_contig && (ne11 * ne10) % 4 == 0 && ggml_vk_should_use_mmvq(ctx->device, ne01, ne11, ne10, src0->type);
+    // ROCmIQ2_XXS / ROCmIQ1_S / IQ3_XXS, one column, >= 2048 rows: the expert kernel (8060S: 1.14-1.39x);
+    // fewer rows leave too few workgroups for its 16 rows each (0.65-0.8x)
+    const bool expert_dense = ne11 == 1 && ne01 >= 2048 && ctx->device->mmvq_expert && ctx->device->mmvq_mode != -1 &&
+                              ctx->device->pipeline_expert_dense[src0->type] != nullptr && getenv("GGML_VK_NO_EXPERT_DENSE") == nullptr;
+    bool quantize_y = ctx->device->integer_dot_product && src1->type == GGML_TYPE_F32 && ggml_is_contiguous(src1) && !y_non_contig && (ne11 * ne10) % 4 == 0 &&
+                      (expert_dense || ggml_vk_should_use_mmvq(ctx->device, ne01, ne11, ne10, src0->type));
 
     vk_pipeline to_fp16_vk_0 = nullptr;
     vk_pipeline to_fp16_vk_1 = nullptr;
@@ -7055,7 +7064,8 @@ static void ggml_vk_mul_mat_vec_q_f16(ggml_backend_vk_context * ctx, vk_context&
     }
 
     // Check for mmq first
-    vk_pipeline dmmv = quantize_y ? ggml_vk_get_dequantize_mul_mat_vec(ctx, src0->type, GGML_TYPE_Q8_1, ne11, ne20, ne00) : nullptr;
+    vk_pipeline dmmv = quantize_y ? (expert_dense ? ctx->device->pipeline_expert_dense[src0->type] :
+                                     ggml_vk_get_dequantize_mul_mat_vec(ctx, src0->type, GGML_TYPE_Q8_1, ne11, ne20, ne00)) : nullptr;
     vk_pipeline to_q8_1 = nullptr;
 
     if (dmmv == nullptr) {
@@ -8060,8 +8070,8 @@ static void ggml_vk_mul_mat_vec_id_q_f16(ggml_backend_vk_context * ctx, vk_conte
     const bool y_non_contig = !ggml_vk_dim01_contiguous(src1);
 
     const bool f16_f32_kernel = src1->type == GGML_TYPE_F32;
-    // ROCmIQ2_XXS / IQ3_XXS experts: the short-row expert kernel beats the float path, unlike the generic MMVQ kernel
-    const bool expert_mmvq = (src0->type == GGML_TYPE_ROCMIQ2_XXS || src0->type == GGML_TYPE_IQ3_XXS) && ctx->device->mmvq_expert &&
+    // ROCmIQ2_XXS / ROCmIQ1_S / IQ3_XXS experts: the expert kernel beats the float path and the generic MMVQ kernel
+    const bool expert_mmvq = (src0->type == GGML_TYPE_ROCMIQ2_XXS || src0->type == GGML_TYPE_ROCMIQ1_S || src0->type == GGML_TYPE_IQ3_XXS) && ctx->device->mmvq_expert &&
                              ctx->device->mmvq_mode != -1;
     bool quantize_y = ctx->device->integer_dot_product && src1->type == GGML_TYPE_F32 && ggml_is_contiguous(src1) && !y_non_contig && (ne11 * ne10) % 4 == 0 &&
                       (expert_mmvq || ggml_vk_should_use_mmvq(ctx->device, ne01, ne12, ne10, src0->type));
@@ -13610,6 +13620,10 @@ size_t ggml_backend_vk_buffer_type_get_max_size(ggml_backend_buffer_type_t buft)
 }
 
 size_t ggml_backend_vk_buffer_type_get_alloc_size(ggml_backend_buffer_type_t buft, const ggml_tensor * tensor) {
+    // blocks that are not 4-byte multiples are read with aligned dword loads, which reach up to 3 bytes past the last block
+    if (tensor->type == GGML_TYPE_ROCMIQ2_XXS || tensor->type == GGML_TYPE_ROCMIQ1_S) {
+        return ggml_nbytes(tensor) + 16;
+    }
     return ggml_nbytes(tensor);
 
     UNUSED(buft);
@@ -14376,7 +14390,7 @@ static bool ggml_vk_can_fuse_moe_glu(ggml_backend_vk_context * ctx, const struct
     const ggml_tensor * wg = mg->src[0];
     const ggml_tensor * y  = mu->src[1];
     const ggml_tensor * ids = mu->src[2];
-    if ((wu->type != GGML_TYPE_ROCMIQ2_XXS && wu->type != GGML_TYPE_IQ3_XXS) || wg->type != wu->type ||
+    if ((wu->type != GGML_TYPE_ROCMIQ2_XXS && wu->type != GGML_TYPE_ROCMIQ1_S && wu->type != GGML_TYPE_IQ3_XXS) || wg->type != wu->type ||
         !device->pipeline_expert_glu[0][wu->type] || !ggml_are_same_shape(wu, wg) ||
         wu->nb[1] != wg->nb[1] || wu->nb[2] != wg->nb[2] || !ggml_vk_dim01_contiguous(wu) || !ggml_vk_dim01_contiguous(wg) ||
         wu->ne[0] % ggml_blck_size(wu->type) != 0) {

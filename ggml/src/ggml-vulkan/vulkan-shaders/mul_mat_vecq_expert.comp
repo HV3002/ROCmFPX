@@ -1,6 +1,7 @@
 #version 450
 
-// Expert mat-vec with int8 dot products for short MoE rows (one token, MUL_MAT_ID), ROCmIQ2_XXS and IQ3_XXS.
+// Expert mat-vec with int8 dot products for MoE rows (one token, MUL_MAT_ID): ROCmIQ2_XXS, ROCmIQ1_S and IQ3_XXS.
+// Without MUL_MAT_ID the same kernel is the dense one-column mat-vec of these types.
 //
 // Each lane owns one 64-weight group of a row (one sub scale of ROCmIQ2, two 32-weight sub blocks of IQ3_XXS,
 // half a block_q8_1_x4 of the activations), so its activations stay in registers for every row it computes.
@@ -40,6 +41,11 @@ layout (binding = 6) readonly buffer AG_PACKED16 {A_TYPE_PACKED16 data_ag_packed
 
 #define GROUPS_PER_BLOCK 4u
 
+// most lanes per row; fewer lanes per row means more groups per lane and more loads in flight
+#define MAX_ROW_LANES 16u
+// groups per pass of the row loop, all loaded before the dots
+#define GROUP_UNROLL 2u
+
 // sign masks of 8 weights from their 8 sign bits
 uvec2 sign_masks(const uint signs) {
     uint m0 = 0u, m1 = 0u;
@@ -69,9 +75,24 @@ struct group_t {
     uint cw[8];
 };
 
-#define LOAD_GROUP(BUF, BUF16, ib, g, q) \
-    q.sc = uint(BUF[ib].sc); \
-    [[unroll]] for (uint w = 0; w < 8u; ++w) { q.cw[w] = uint(BUF[ib].qs[8u * g + w]); }
+// 66-byte blocks are only 2-byte aligned: read whole dwords and realign them (6 dword loads per group, not 9 shorts)
+layout (binding = 0) readonly buffer A_RAW32 {uint data_a_raw32[];};
+#ifdef GATE_GLU
+layout (binding = 6) readonly buffer AG_RAW32 {uint data_ag_raw32[];};
+#endif
+#define LOAD_GROUP_RAW(RAW, ib, g, q) { \
+    const uint b0 = 66u * (ib); \
+    const uint sh = (b0 & 2u) * 8u; \
+    q.sc = (RAW[b0 >> 2u] >> sh) & 0xFFFFu; \
+    const uint c0 = (b0 + 2u + 16u * (g)) >> 2u; \
+    const bool odd = ((b0 + 2u) & 2u) != 0u; \
+    uint d[5]; \
+    [[unroll]] for (uint i = 0; i < 5u; ++i) { d[i] = RAW[c0 + i]; } \
+    [[unroll]] for (uint i = 0; i < 4u; ++i) { \
+        const uint wv = odd ? ((d[i] >> 16u) | (d[i + 1u] << 16u)) : d[i]; \
+        q.cw[2u * i] = wv & 0xFFFFu; q.cw[2u * i + 1u] = wv >> 16u; \
+    } }
+#define LOAD_GROUP(BUF, BUF16, ib, g, q) LOAD_GROUP_RAW(BUF ## _raw32, ib, g, q)
 
 float group_dot(const group_t q, const uint g, const ivec4 bq[4], const vec2 bd) {
     int isum[2];
@@ -90,6 +111,48 @@ float group_dot(const group_t q, const uint g, const ivec4 bq[4], const vec2 bd)
         isum[i] = s;
     }
     return 0.125 * rocmiq_sub_scale(q.sc, g) * fma(bd.x, float(isum[0]), bd.y * float(isum[1]));
+}
+
+#elif defined(DATA_A_ROCMIQ1_S)
+void init_tables() {} // the 64-word codebook is copied by init_iq_shmem
+
+// 64-weight sub group g of a block: the scale word, 16 4-bit low indices, 16 2-bit high indices
+struct group_t {
+    uint sc;
+    uint lo[2];
+    uint hi;
+};
+
+// 50-byte blocks are only 2-byte aligned: read whole dwords and realign them
+layout (binding = 0) readonly buffer A_RAW32 {uint data_a_raw32[];};
+#ifdef GATE_GLU
+layout (binding = 6) readonly buffer AG_RAW32 {uint data_ag_raw32[];};
+#endif
+#define LOAD_GROUP_RAW(RAW, ib, g, q) { \
+    const uint b0 = 50u * (ib); \
+    q.sc = (RAW[b0 >> 2u] >> ((b0 & 2u) * 8u)) & 0xFFFFu; \
+    const uint l0 = b0 + 2u + 8u * (g); \
+    const uint h0 = b0 + 34u + 4u * (g); \
+    const bool odd = (l0 & 2u) != 0u; \
+    const uint w0 = RAW[l0 >> 2u], w1 = RAW[(l0 >> 2u) + 1u], w2 = RAW[(l0 >> 2u) + 2u]; \
+    const uint h1 = RAW[h0 >> 2u], h2 = RAW[(h0 >> 2u) + 1u]; \
+    q.lo[0] = odd ? ((w0 >> 16u) | (w1 << 16u)) : w0; \
+    q.lo[1] = odd ? ((w1 >> 16u) | (w2 << 16u)) : w1; \
+    q.hi = odd ? ((h1 >> 16u) | (h2 << 16u)) : h1; }
+#define LOAD_GROUP(BUF, BUF16, ib, g, q) LOAD_GROUP_RAW(BUF ## _raw32, ib, g, q)
+
+// index i of the group (4 weights): low nibble i of lo, bits 2i of hi; one packed int8x4 codebook word
+float group_dot(const group_t q, const uint g, const ivec4 bq[4], const vec2 bd) {
+    int isum[2];
+    [[unroll]] for (uint i = 0; i < 2u; ++i) {
+        int s = 0;
+        [[unroll]] for (uint k = 0; k < 8u; ++k) {
+            const uint ci = bitfieldExtract(q.lo[i], 4 * int(k), 4) | (bitfieldExtract(q.hi, 16 * int(i) + 2 * int(k), 2) << 4u);
+            s += dotPacked4x8EXT(int(rocmiq1_cb[ci]), bq[2u * i + (k >> 2u)][k & 3u]);
+        }
+        isum[i] = s;
+    }
+    return 0.03125 * rocmiq_sub_scale(q.sc, g) * fma(bd.x, float(isum[0]), bd.y * float(isum[1]));
 }
 
 #elif defined(DATA_A_IQ3_XXS)
@@ -180,6 +243,20 @@ void write_row(const uint row, float v, float vg) {
     }
     data_d[d_offset + row] = D_TYPE(vg / (1.0f + exp(-vg)) * v);
 }
+#elif !defined(MUL_MAT_ID)
+// dense mat-vec (one column): the fusions of mul_mat_vec_base.glsl
+void write_row(const uint row, float v, float vg) {
+    if ((p.fusion_flags & MAT_VEC_FUSION_FLAGS_BIAS0) != 0) {
+        v += float(data_fuse0[d_offset + row]);
+    }
+    if ((p.fusion_flags & MAT_VEC_FUSION_FLAGS_SCALE0) != 0) {
+        v *= float(data_fuse0[0]);
+    }
+    if ((p.fusion_flags & MAT_VEC_FUSION_FLAGS_BIAS1) != 0) {
+        v += float(data_fuse1[d_offset + row]);
+    }
+    data_d[d_offset + row] = D_TYPE(v);
+}
 #else
 void write_row(const uint row, float v, float vg) {
     if ((p.fusion_flags & MAT_VEC_FUSION_FLAGS_BIAS0) != 0) {
@@ -232,7 +309,8 @@ void main() {
     const uint nb  = p.ncols / QUANT_K;          // blocks per row
     const uint ng  = GROUPS_PER_BLOCK * nb;      // 64-weight groups per row
     uint L = 1u;
-    while (2u * L <= ng && 2u * L <= gl_SubgroupSize && 2u * L <= gl_WorkGroupSize.x) {
+    // largest power of two that divides the groups of a row, so every lane of a row gets the same work
+    while (2u * L <= ng && 2u * L <= min(gl_SubgroupSize, MAX_ROW_LANES) && 2u * L <= gl_WorkGroupSize.x && (ng % (2u * L)) == 0u) {
         L *= 2u;
     }
     const uint rp  = gl_WorkGroupSize.x / L;     // rows in parallel
@@ -272,7 +350,36 @@ void main() {
             float acc = 0.0, accg = 0.0;
             if (r0 < n_rows) {
                 const uint ibr = a_offset + (first_row + r0) * nb;
-                for (uint c = j; c < ng; c += L) {
+                uint c = j;
+                // GROUP_UNROLL groups per pass, all loads issued before the dots (more bytes in flight per lane)
+                for (; c + (GROUP_UNROLL - 1u) * L < ng; c += GROUP_UNROLL * L) {
+                    ivec4 bq[GROUP_UNROLL][4];
+                    vec2 bd[GROUP_UNROLL];
+                    group_t q[GROUP_UNROLL];
+                    [[unroll]] for (uint u = 0; u < GROUP_UNROLL; ++u) {
+                        const uint cu = c + u * L;
+                        const uint ibu = ibr + cu / GROUPS_PER_BLOCK;
+                        const uint gu = cu % GROUPS_PER_BLOCK;
+                        load_b(bx0, cu, bq[u], bd[u]);
+                        LOAD_GROUP(data_a, data_a_packed16, ibu, gu, q[u])
+                    }
+#ifdef GATE_GLU
+                    group_t qg[GROUP_UNROLL];
+                    [[unroll]] for (uint u = 0; u < GROUP_UNROLL; ++u) {
+                        const uint cu = c + u * L;
+                        const uint ibu = ibr + cu / GROUPS_PER_BLOCK;
+                        const uint gu = cu % GROUPS_PER_BLOCK;
+                        LOAD_GROUP(data_ag, data_ag_packed16, ibu, gu, qg[u])
+                    }
+                    [[unroll]] for (uint u = 0; u < GROUP_UNROLL; ++u) {
+                        accg += group_dot(qg[u], (c + u * L) % GROUPS_PER_BLOCK, bq[u], bd[u]);
+                    }
+#endif
+                    [[unroll]] for (uint u = 0; u < GROUP_UNROLL; ++u) {
+                        acc += group_dot(q[u], (c + u * L) % GROUPS_PER_BLOCK, bq[u], bd[u]);
+                    }
+                }
+                for (; c < ng; c += L) {
                     ivec4 bq[4];
                     vec2 bd;
                     load_b(bx0, c, bq, bd);

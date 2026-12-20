@@ -1,6 +1,7 @@
 #include "common.cuh"
 #include "convert.cuh"
 #include "../../rocmfp4/rocmfp4_hip_scale.cuh"
+#include "../../rocmfpx/rocmiq_hip.cuh"
 
 static __device__ __forceinline__ void dequantize_q1_0(const void * vx, const int64_t ib, const int iqs, float2 & v){
     const block_q1_0 * x = (const block_q1_0 *) vx;
@@ -593,4 +594,29 @@ static __device__ __forceinline__ void dequantize_mxfp4(const void * vx, const i
         y[j+ 0] = ggml_cuda_cast<dst_t>(d * kvalues_mxfp4[q4[j] & 0xf]*0.5f);
         y[j+16] = ggml_cuda_cast<dst_t>(d * kvalues_mxfp4[q4[j] >>  4]*0.5f);
     }
+}
+
+// ROCmIQ2_XXS / ROCmIQ1_S, qr = 1: weights iqs and iqs + 1 of block ib
+static __device__ __forceinline__ void dequantize_rocmiq2(const void * vx, const int64_t ib, const int iqs, float2 & v) {
+    const block_rocmiq2 * x = (const block_rocmiq2 *) vx + ib;
+    const uint32_t code = x->qs[iqs / 8];
+    const uint64_t grid = iq2xxs_grid[code & 0xFFu];
+    const uint32_t s7 = (code >> 8) & 0x7Fu;
+    const uint32_t s8 = s7 | ((__popc(s7) & 1u) << 7);
+    const int sh = (code & 0x8000u) ? -4 : 4;
+    const int j = iqs % 8;
+    const int g0 = (int) ((grid >> (8*j)) & 0xFF), g1 = (int) ((grid >> (8*j + 8)) & 0xFF);
+    const float d = rocmfpx_rocmiq_sub_scale_cuda(x->sc, iqs / 64) * 0.125f;
+    v.x = d * (float) ((((s8 >> j) & 1u) ? -g0 : g0) + sh);
+    v.y = d * (float) ((((s8 >> (j + 1)) & 1u) ? -g1 : g1) + sh);
+}
+
+static __device__ __forceinline__ void dequantize_rocmiq1(const void * vx, const int64_t ib, const int iqs, float2 & v) {
+    const block_rocmiq1 * x = (const block_rocmiq1 *) vx + ib;
+    const int i = iqs / 4; // codebook index of the 4 weights
+    const uint32_t ci = ((x->ql[i / 2] >> (4*(i % 2))) & 15u) | (((x->qh[i / 4] >> (2*(i % 4))) & 3u) << 4);
+    const uint32_t row = rocmfpx_rocmiq1_codebook_i32[ci] >> (8*(iqs % 4));
+    const float d = rocmfpx_rocmiq_sub_scale_cuda(x->sc, iqs / 64) * 0.03125f;
+    v.x = d * (float) (int8_t) (row & 0xFF);
+    v.y = d * (float) (int8_t) ((row >> 8) & 0xFF);
 }

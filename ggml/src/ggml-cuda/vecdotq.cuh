@@ -95,6 +95,7 @@ static __device__ __forceinline__ int2 get_int_from_table_16(const int & q4, con
 }
 
 #include "../../rocmfp4/rocmfp4_hip_codebook.cuh"
+#include "../../rocmfpx/rocmiq_hip.cuh"
 
 static __device__ __forceinline__ uint32_t unpack_ksigns(const uint8_t v) {
     // v is a 7 bit int, with the 8th sign being encodable as popcnt
@@ -1551,6 +1552,52 @@ static __device__ __forceinline__ float vec_dot_q6_K_q8_1(
     }
 
     return vec_dot_q6_K_q8_1_impl_mmvq(vl, vh, u, scales, bq6_K->d, d8);
+}
+
+#define VDR_ROCMIQ_Q8_1_MMVQ 2
+
+// ROCmIQ2_XXS: 4 code words per 32 weights; word = 8-bit iq2xxs grid index, 7 signs (8th: even parity), shift bit
+static __device__ __forceinline__ float vec_dot_rocmiq2_q8_1(
+    const void * __restrict__ vbq, const block_q8_1 * __restrict__ bq8_1, const int & kbx, const int & iqs) {
+
+    const block_rocmiq2 * bq = (const block_rocmiq2 *) vbq + kbx;
+    const int sb = iqs / 2; // 32-weight sub-block = one q8_1 block
+    const uint32_t w[2] = { (uint32_t) get_int_b2(bq->qs, iqs + 0), (uint32_t) get_int_b2(bq->qs, iqs + 1) };
+    const int * q8 = (const int *) bq8_1[sb].qs;
+
+    int sumi = 0;
+#pragma unroll
+    for (int c = 0; c < 4; ++c) {
+        const uint32_t code = (w[c / 2] >> (16 * (c % 2))) & 0xFFFFu;
+        const uint2 grid = ((const uint2 *) iq2xxs_grid)[code & 0xFFu];
+        const uint32_t s7 = (code >> 8) & 0x7Fu;
+        const uint32_t s4 = (s7 | ((__popc(s7) & 1u) << 7)) * 0x01010101u;
+        const int m0 = __vcmpne4(s4 & 0x08040201u, 0);
+        const int m1 = __vcmpne4(s4 & 0x80402010u, 0);
+        const int sh = (code & 0x8000u) ? 0x04040404 : (int) 0xFCFCFCFCu; // subtract 4 or -4 per byte
+        sumi = ggml_cuda_dp4a(__vsub4(__vsub4((int) grid.x ^ m0, m0), sh), q8[2*c + 0], sumi);
+        sumi = ggml_cuda_dp4a(__vsub4(__vsub4((int) grid.y ^ m1, m1), sh), q8[2*c + 1], sumi);
+    }
+    return rocmfpx_rocmiq_sub_scale_cuda(bq->sc, sb / 2) * 0.125f * __low2float(bq8_1[sb].ds) * sumi;
+}
+
+// ROCmIQ1_S: 8 six-bit codebook indices per 32 weights (low nibbles in ql, high 2 bits in qh)
+static __device__ __forceinline__ float vec_dot_rocmiq1_q8_1(
+    const void * __restrict__ vbq, const block_q8_1 * __restrict__ bq8_1, const int & kbx, const int & iqs) {
+
+    const block_rocmiq1 * bq = (const block_rocmiq1 *) vbq + kbx;
+    const int sb = iqs / 2;
+    const uint32_t lo = (uint32_t) get_int_b2(bq->ql, sb);
+    const uint32_t hi = ((const uint16_t *) bq->qh)[sb];
+    const int * q8 = (const int *) bq8_1[sb].qs;
+
+    int sumi = 0;
+#pragma unroll
+    for (int k = 0; k < 8; ++k) {
+        const uint32_t ci = ((lo >> (4*k)) & 15u) | (((hi >> (2*k)) & 3u) << 4);
+        sumi = ggml_cuda_dp4a((int) rocmfpx_rocmiq1_codebook_i32[ci], q8[k], sumi);
+    }
+    return rocmfpx_rocmiq_sub_scale_cuda(bq->sc, sb / 2) * 0.03125f * __low2float(bq8_1[sb].ds) * sumi;
 }
 
 #define VDR_IQ2_XXS_Q8_1_MMVQ 2

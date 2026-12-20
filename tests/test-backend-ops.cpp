@@ -33,6 +33,7 @@
 #include <ctime>
 #include <future>
 #include <fstream>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <random>
@@ -1575,7 +1576,7 @@ struct test_case {
         static const size_t graph_nodes = 8192;
 
         ggml_init_params params = {
-            /* .mem_size = */ ggml_tensor_overhead()*128 + ggml_graph_overhead_custom(graph_nodes, false),
+            /* .mem_size = */ ggml_tensor_overhead()*4096 + ggml_graph_overhead_custom(graph_nodes, false),
             /* .mem_base = */ NULL,
             /* .no_alloc = */ true,
         };
@@ -1593,7 +1594,17 @@ struct test_case {
             return true;
         }
 
-        if (!ggml_backend_supports_op(backend, out)) {
+        bool all_supported = ggml_backend_supports_op(backend, out);
+        if (all_supported && run_whole_graph()) {
+            // whole-graph perf cases (STRIX_*) need every node on the backend
+            for (ggml_tensor * t = ggml_get_first_tensor(ctx.get()); t != nullptr; t = ggml_get_next_tensor(ctx.get(), t)) {
+                if (t->op != GGML_OP_NONE && !ggml_is_view_op(t->op) && !ggml_backend_supports_op(backend, t)) {
+                    all_supported = false;
+                    break;
+                }
+            }
+        }
+        if (!all_supported) {
             // Create test result for unsupported performance test
             test_result result(ggml_backend_name(backend), current_op_name, vars(), "perf", false, false,
                                "not supported");
@@ -12705,6 +12716,19 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
         }
     }
 
+    // the published low-bit expert row lengths (groups per row 12 .. 112, not all powers of two): fused up + gate and plain experts
+    for (ggml_type type : {GGML_TYPE_ROCMIQ2_XXS, GGML_TYPE_ROCMIQ1_S, GGML_TYPE_IQ3_XXS}) {
+        for (int64_t k : {768, 1536, 2304, 5120, 7168}) {
+            test_cases.emplace_back(new test_moe_up_gate_glu(type, 8, 3, 40, k, true, true));
+            test_cases.emplace_back(new test_moe_up_gate_glu(type, 8, 3, 40, k, false, false));
+        }
+    }
+    for (ggml_type type : {GGML_TYPE_ROCMIQ2_XXS, GGML_TYPE_ROCMIQ1_S, GGML_TYPE_IQ3_XXS}) {
+        for (int64_t k : {768, 1536, 2304, 5120, 7168}) {
+            test_cases.emplace_back(new test_mul_mat_id(type, GGML_TYPE_F32, 8, 3, false, 40, 1, k));
+        }
+    }
+
     for (int64_t k : {96, 896, 1024, 2880}) {
         for (ggml_glu_op glu_op : {GGML_GLU_OP_SWIGLU, GGML_GLU_OP_GEGLU}) {
             test_cases.emplace_back(new test_mul_mat_vec_fusion(GGML_TYPE_Q8_0, glu_op, 1, 32, k,
@@ -12867,8 +12891,198 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
 #endif
 
 // Test cases for performance evaluation: should be representative of real-world use cases
+// Strix decode emulation: L layers, each with its own weights, so every layer reads fresh memory as in a real
+// model (a single repeated op would run from the 32 MB Infinity Cache). One run = the whole chain.
+// The weight bytes are quantized once per slice shape and copied into every slice (fast setup, same layout).
+static void strix_fill_weights(ggml_context * ctx) {
+    std::map<std::tuple<int, int64_t, int64_t>, std::vector<uint8_t>> cache;
+    std::default_random_engine rng(42);
+    for (ggml_tensor * t = ggml_get_first_tensor(ctx); t != nullptr; t = ggml_get_next_tensor(ctx, t)) {
+        if (ggml_is_view_op(t->op) || ggml_is_empty(t)) {
+            continue;
+        }
+        if (t->type == GGML_TYPE_I32) {
+            // expert ids: every token uses experts 0..n-1 in a shuffled order
+            std::vector<int32_t> ids(t->ne[0]);
+            for (int64_t r = 0; r < ggml_nrows(t); ++r) {
+                for (int64_t i = 0; i < t->ne[0]; ++i) {
+                    ids[i] = (int32_t) i;
+                }
+                std::shuffle(ids.begin(), ids.end(), rng);
+                ggml_backend_tensor_set(t, ids.data(), r*t->nb[1], t->ne[0]*sizeof(int32_t));
+            }
+            continue;
+        }
+        if (!ggml_is_quantized(t->type) && t->type != GGML_TYPE_F16 && t->type != GGML_TYPE_BF16) {
+            init_tensor_uniform(t);
+            continue;
+        }
+        const int64_t ne0 = t->ne[0], ne1 = t->ne[1];
+        auto key = std::make_tuple((int) t->type, ne0, ne1);
+        auto it = cache.find(key);
+        if (it == cache.end()) {
+            std::vector<float> f((size_t) ne0*ne1);
+            std::uniform_real_distribution<float> dist(-1.0f, 1.0f);
+            for (auto & v : f) {
+                v = dist(rng);
+            }
+            std::vector<float> im(ne0, 1.0f);
+            std::vector<uint8_t> q(ggml_row_size(t->type, ne0)*ne1);
+            const int64_t n_thr = std::max<int64_t>(1, std::min<int64_t>(N_THREADS, ne1));
+            std::vector<std::future<void>> tasks;
+            for (int64_t th = 0; th < n_thr; ++th) {
+                const int64_t r0 = th*ne1/n_thr, r1 = (th + 1)*ne1/n_thr;
+                tasks.push_back(std::async(std::launch::async, [&, r0, r1]() {
+                    ggml_quantize_chunk(t->type, f.data(), q.data(), r0*ne0, r1 - r0, ne0, im.data());
+                }));
+            }
+            for (auto & tk : tasks) {
+                tk.get();
+            }
+            it = cache.emplace(key, std::move(q)).first;
+        }
+        for (int64_t i3 = 0; i3 < t->ne[3]; ++i3) {
+            for (int64_t i2 = 0; i2 < t->ne[2]; ++i2) {
+                ggml_backend_tensor_set(t, it->second.data(), i3*t->nb[3] + i2*t->nb[2], it->second.size());
+            }
+        }
+    }
+}
+
+// MoE FFN decode: rms_norm -> up (+ gate, SwiGLU) or relu^2 -> down -> sum over the used experts -> residual
+struct test_strix_moe : public test_case {
+    const ggml_type type_gu, type_down;
+    const int64_t H, F, E, L, T;
+    const bool gate;
+
+    std::string vars() override {
+        return VARS_TO_STR7(type_gu, type_down, H, F, E, L, gate) + ",T=" + std::to_string(T);
+    }
+    std::string op_desc(ggml_tensor * t) override { GGML_UNUSED(t); return "STRIX_MOE"; }
+    // one run is the whole chain (also keeps n_runs at 1)
+    uint64_t op_flops(ggml_tensor * t) override { GGML_UNUSED(t); return 1ULL << 50; }
+    bool run_whole_graph() override { return true; }
+
+    test_strix_moe(ggml_type type_gu, ggml_type type_down, int64_t H, int64_t F, int64_t E, int64_t L, bool gate, int64_t T = 1)
+        : type_gu(type_gu), type_down(type_down), H(H), F(F), E(E), L(L), T(T), gate(gate) {}
+
+    ggml_tensor * build_graph(ggml_context * ctx) override {
+        ggml_tensor * x = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, H, T);
+        for (int64_t l = 0; l < L; ++l) {
+            ggml_tensor * ids = ggml_new_tensor_2d(ctx, GGML_TYPE_I32, E, T);
+            ggml_tensor * up  = ggml_new_tensor_3d(ctx, type_gu, H, F, E);
+            ggml_tensor * dn  = ggml_new_tensor_3d(ctx, type_down, F, H, E);
+            ggml_tensor * xn  = ggml_rms_norm(ctx, x, 1e-6f);
+            ggml_tensor * b   = ggml_reshape_3d(ctx, xn, H, 1, T);
+            ggml_tensor * u   = ggml_mul_mat_id(ctx, up, b, ids);
+            ggml_tensor * a;
+            if (gate) {
+                ggml_tensor * gw = ggml_new_tensor_3d(ctx, type_gu, H, F, E);
+                a = ggml_swiglu_split(ctx, ggml_mul_mat_id(ctx, gw, b, ids), u);
+            } else {
+                a = ggml_sqr(ctx, ggml_relu(ctx, u));
+            }
+            ggml_tensor * d = ggml_mul_mat_id(ctx, dn, a, ids); // [H, E, T]
+            ggml_tensor * sum = ggml_view_2d(ctx, d, H, T, d->nb[2], 0);
+            for (int64_t e = 1; e < E; ++e) {
+                sum = ggml_add(ctx, sum, ggml_view_2d(ctx, d, H, T, d->nb[2], e*d->nb[1]));
+            }
+            x = ggml_add(ctx, x, sum);
+        }
+        return x;
+    }
+    void initialize_tensors(ggml_context * ctx) override { strix_fill_weights(ctx); }
+};
+
+// dense decode: rms_norm -> mat-vec (K x K) -> residual, L layers with their own weights
+struct test_strix_dense : public test_case {
+    const ggml_type type;
+    const int64_t K, L, T, M;
+
+    std::string vars() override { return M == K ? VARS_TO_STR4(type, K, L, T) : VARS_TO_STR5(type, K, M, L, T); }
+    std::string op_desc(ggml_tensor * t) override { GGML_UNUSED(t); return "STRIX_DENSE"; }
+    uint64_t op_flops(ggml_tensor * t) override { GGML_UNUSED(t); return 1ULL << 50; }
+    bool run_whole_graph() override { return true; }
+
+    // M == K: L square layers; else L pairs W1 [K -> M], W2 [M -> K] (both mat-vecs are timed by the perf logger)
+    test_strix_dense(ggml_type type, int64_t K, int64_t L, int64_t T = 1, int64_t M = 0) : type(type), K(K), L(L), T(T), M(M ? M : K) {}
+
+    ggml_tensor * build_graph(ggml_context * ctx) override {
+        ggml_tensor * x = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, K, T);
+        for (int64_t l = 0; l < L; ++l) {
+            if (M == K) {
+                ggml_tensor * w = ggml_new_tensor_2d(ctx, type, K, K);
+                x = ggml_add(ctx, x, ggml_mul_mat(ctx, w, ggml_rms_norm(ctx, x, 1e-6f)));
+            } else {
+                ggml_tensor * w1 = ggml_new_tensor_2d(ctx, type, K, M);
+                ggml_tensor * w2 = ggml_new_tensor_2d(ctx, type, M, K);
+                ggml_tensor * y = ggml_mul_mat(ctx, w1, ggml_rms_norm(ctx, x, 1e-6f));
+                x = ggml_add(ctx, x, ggml_mul_mat(ctx, w2, ggml_rms_norm(ctx, y, 1e-6f)));
+            }
+        }
+        return x;
+    }
+    void initialize_tensors(ggml_context * ctx) override { strix_fill_weights(ctx); }
+};
+
+static std::vector<std::unique_ptr<test_case>> make_test_cases_strix() {
+    std::vector<std::unique_ptr<test_case>> tc;
+    const char * sel = getenv("GGML_STRIX_TYPES");
+    std::vector<ggml_type> types;
+    if (sel) {
+        std::string s(sel);
+        size_t pos = 0;
+        while (pos <= s.size()) {
+            size_t e = s.find(',', pos);
+            std::string n = s.substr(pos, e == std::string::npos ? std::string::npos : e - pos);
+            for (int i = 0; i < GGML_TYPE_COUNT; ++i) {
+                const char * tn = ggml_type_name((ggml_type) i);
+                if (tn && n == tn) {
+                    types.push_back((ggml_type) i);
+                }
+            }
+            if (e == std::string::npos) {
+                break;
+            }
+            pos = e + 1;
+        }
+    }
+    const char * shapes = getenv("GGML_STRIX_SHAPES");
+    std::string sh = shapes ? shapes : "ds,nano,flash,qwen,dense";
+    const int64_t T = getenv("GGML_STRIX_T") ? atoll(getenv("GGML_STRIX_T")) : 1;
+    for (ggml_type t : types) {
+        // DeepSeek V4.1 Flash experts (6 of 312 used), NemoChonk Nano / Flash latent experts (10 of 512, relu^2),
+        // a Qwen3.6-35B-A3B class MoE (8 used), and a dense trunk chain
+        if (sh.find("ds") != std::string::npos)    { tc.emplace_back(new test_strix_moe(t, t, 5120, 2304, 6, 16, true, T)); }
+        if (sh.find("nano") != std::string::npos)  { tc.emplace_back(new test_strix_moe(t, t, 768, 4096, 10, 29, false, T)); }
+        if (sh.find("flash") != std::string::npos) { tc.emplace_back(new test_strix_moe(t, t, 1536, 7168, 10, 16, false, T)); }
+        if (sh.find("qwen") != std::string::npos)  { tc.emplace_back(new test_strix_moe(t, t, 2048, 512, 8, 40, true, T)); }
+        if (sh.find("dense") != std::string::npos) { tc.emplace_back(new test_strix_dense(t, 5120, 24, T)); }
+        // generic entries, separated by ';': moe:H:F:E:L:G (G = 1 for gate + SWIGLU) and mv:K:M:L
+        size_t pos = 0;
+        while (pos < sh.size()) {
+            size_t e = sh.find(';', pos);
+            const std::string it = sh.substr(pos, e == std::string::npos ? std::string::npos : e - pos);
+            long long a[5] = {0, 0, 0, 0, 0};
+            if (sscanf(it.c_str(), "moe:%lld:%lld:%lld:%lld:%lld", &a[0], &a[1], &a[2], &a[3], &a[4]) == 5) {
+                tc.emplace_back(new test_strix_moe(t, t, a[0], a[1], a[2], a[3], a[4] != 0, T));
+            } else if (sscanf(it.c_str(), "mv:%lld:%lld:%lld", &a[0], &a[1], &a[2]) == 3) {
+                tc.emplace_back(new test_strix_dense(t, a[0], a[2], T, a[1]));
+            }
+            if (e == std::string::npos) {
+                break;
+            }
+            pos = e + 1;
+        }
+    }
+    return tc;
+}
+
 static std::vector<std::unique_ptr<test_case>> make_test_cases_perf() {
     std::vector<std::unique_ptr<test_case>> test_cases;
+    if (getenv("GGML_STRIX_TYPES")) {
+        return make_test_cases_strix();
+    }
 
     // G0 (ROCmIQ study): low-bit MUL_MAT_ID token generation vs row length k. 32M weights per expert so the
     // 8 used experts (~66 MB at 2 bpw) do not fit the 32 MB Infinity Cache; then the real LingSante expert shapes.

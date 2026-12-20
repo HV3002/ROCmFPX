@@ -723,6 +723,7 @@ struct vk_device_struct {
     // the expert kernel for rows of k <= 1024 (more rows per workgroup), and up + gate + SWIGLU in one dispatch
     // (same kernel, GATE_GLU; [1] for k <= 1024), by expert type
     vk_pipeline pipeline_expert_short[GGML_TYPE_COUNT];
+    vk_pipeline pipeline_expert_dense[GGML_TYPE_COUNT]; // one-column dense mat-vec on the expert kernel
     vk_pipeline pipeline_expert_glu[2][GGML_TYPE_COUNT];
 
     bool subgroup_size_control;
