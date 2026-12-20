@@ -1,0 +1,8 @@
+# Vulkan correctness bed: the fork's Vulkan backend on lavapipe (Mesa's CPU Vulkan driver).
+# Correctness only: lavapipe runs the same SPIR-V, but its timing says nothing about Strix.
+FROM ubuntu:24.04
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        build-essential cmake ninja-build git python3 ca-certificates \
+        libvulkan-dev glslc spirv-headers mesa-vulkan-drivers vulkan-tools \
+    && rm -rf /var/lib/apt/lists/*
+ENV VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.x86_64.json
