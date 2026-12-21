@@ -341,6 +341,54 @@ struct llama_moe_cache::impl {
             }
         }
 
+        // a bank holds all slots of a group in one tensor; some backends cannot address that much in one
+        // tensor (AMD Vulkan on Windows: 2 GiB without 64-bit indexing), so split such groups by layers
+        // until the banks their budget allows are usable on their device
+        {
+            auto bank_fits = [&](const group & g, int32_t n_slots) {
+                for (const ggml_tensor * t : g.ref) {
+                    ggml_tensor probe = *t;
+                    probe.ne[2] = n_slots + 1;
+                    probe.nb[3] = probe.nb[2]*probe.ne[2];
+                    probe.op = GGML_OP_NONE;
+                    probe.buffer = nullptr;
+                    probe.view_src = nullptr;
+                    for (auto & src : probe.src) {
+                        src = nullptr;
+                    }
+                    if (!ggml_backend_supports_op(devices[g.id].backend, &probe)) {
+                        return false;
+                    }
+                }
+                return true;
+            };
+            for (size_t gi = 0; gi < groups.size(); ++gi) {
+                while (groups[gi].layers.size() > 1) {
+                    const group & g = groups[gi];
+                    const device & d = devices[g.id];
+                    const size_t  budget    = (size_t) ((double) size*d.split/split_sum*g.host_bytes/d.host_bytes);
+                    const int32_t max_slots = g.layers.size()*g.ref[0]->ne[2];
+                    int32_t n_slots = 0;
+                    while (n_slots < max_slots && alloc_size(g, n_slots + 1) <= budget) {
+                        n_slots++;
+                    }
+                    if (bank_fits(g, n_slots)) {
+                        break;
+                    }
+                    group h;
+                    h.id  = g.id;
+                    h.ref = g.ref;
+                    const size_t half = g.layers.size()/2;
+                    h.layers.assign(g.layers.begin() + half, g.layers.end());
+                    const size_t per_layer = g.host_bytes/g.layers.size();
+                    h.host_bytes = per_layer*h.layers.size();
+                    groups[gi].layers.resize(half);
+                    groups[gi].host_bytes = per_layer*half;
+                    groups.push_back(std::move(h));
+                }
+            }
+        }
+
         // within a device the budget is split by the size of the experts, so each group caches the same fraction of its experts
         std::vector<size_t> n_tensors(devices.size(), 0);
         size_t n_tensors_host = 0;
