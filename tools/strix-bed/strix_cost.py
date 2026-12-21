@@ -199,6 +199,12 @@ def plan_ops(kv, tensors, swaps, with_mtp):
     return ops, {'arch': arch, 'layers': n_layer, 'mtp_layers': n_mtp, 'experts_used': n_used, 'skipped_mtp_tensors': skipped}
 
 
+# non-matmul ops per layer, calibrated on real decode runs (8060S, Vulkan):
+# deepseek41 from a community RADV run (45 ms per token, ~2,750 small dispatches),
+# nemochonk from llama-bench tg on the PC (21.9 ms per token, 17.9 ms of it weights)
+SMALL_OPS = {'deepseek41': 64, 'nemochonk': 36}
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('gguf', help='local .gguf (first shard) or https URL')
@@ -207,9 +213,11 @@ def main():
     ap.add_argument('--shard', action='append', default=[], help='more shards (their tensors are added)')
     ap.add_argument('--with-mtp', action='store_true', help='also price the MTP / nextn layers')
     ap.add_argument('--overhead-ms', type=float, default=0.0, help='fixed cost per token (sync, sampling)')
-    ap.add_argument('--small-ops', type=int, default=16, help='non-matmul ops per layer (norms, adds, rope, attention)')
+    ap.add_argument('--small-ops', type=int, default=None,
+                    help='non-matmul ops per layer (norms, adds, rope, attention); default: measured per arch, else 16')
     ap.add_argument('--launch-us', type=float, default=None, help='cost of one tiny dispatch (default: from the profile)')
     ap.add_argument('--json', action='store_true')
+    ap.add_argument('--by-tensor', action='store_true', help='also list cost per tensor name (layers merged)')
     args = ap.parse_args()
 
     prof = Profile(args.profile, args.launch_us)
@@ -220,7 +228,7 @@ def main():
     ops, info = plan_ops(kv, tensors, swaps, args.with_mtp)
 
     total_us, total_bytes, notes = 0.0, 0.0, set()
-    by_class, by_type = {}, {}
+    by_class, by_type, by_tensor = {}, {}, {}
     for op in ops:
         us, g, note = prof.us(op['type'], op['kind'], op['k'], op['bytes'])
         if note:
@@ -230,10 +238,13 @@ def main():
         op['us'] = us
         total_us += op['us']
         total_bytes += op['bytes']
-        for d, key in ((by_class, op['class']), (by_type, op['type'] + ' ' + op['kind'])):
+        op['group'] = re.sub(r'blk\.\d+\.', 'blk.N.', op['name']) + ' ' + op['type']
+        for d, key in ((by_class, op['class']), (by_type, op['type'] + ' ' + op['kind']), (by_tensor, op['group'])):
             c = d.setdefault(key, [0.0, 0.0])
             c[0] += op['bytes']
             c[1] += op['us']
+    if args.small_ops is None:
+        args.small_ops = SMALL_OPS.get(info['arch'], 16)
     small_ms = args.small_ops * (info['layers'] - info['mtp_layers']) * prof.launch_us / 1e3
     weights_ms = total_us / 1e3
     ms = weights_ms + small_ms + args.overhead_ms
@@ -245,6 +256,7 @@ def main():
         'by_class': {k: {'gb': round(v[0] / 1e9, 3), 'ms': round(v[1] / 1e3, 2)} for k, v in by_class.items()},
         'by_type': {k: {'gb': round(v[0] / 1e9, 3), 'ms': round(v[1] / 1e3, 2), 'gbs': round(v[0] / v[1] / 1e3, 0)}
                     for k, v in by_type.items()},
+        'by_tensor': {k: {'gb': round(v[0] / 1e9, 3), 'ms': round(v[1] / 1e3, 2)} for k, v in by_tensor.items()},
         'notes': sorted(notes),
     }
     if args.json:
@@ -263,6 +275,10 @@ def main():
     print('\n%-28s %9s %9s %7s' % ('type / op', 'GB', 'ms', 'GB/s'))
     for k, v in sorted(by_type.items(), key=lambda x: -x[1][1]):
         print('%-28s %9.3f %9.2f %7.0f' % (k, v[0] / 1e9, v[1] / 1e3, v[0] / v[1] / 1e3))
+    if args.by_tensor:
+        print('\n%-50s %9s %9s' % ('tensor (all layers) / type', 'GB', 'ms'))
+        for k, v in sorted(by_tensor.items(), key=lambda x: -x[1][1]):
+            print('%-50s %9.3f %9.2f' % (k, v[0] / 1e9, v[1] / 1e3))
     for n in sorted(notes):
         print('note:', n)
 
