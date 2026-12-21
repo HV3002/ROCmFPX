@@ -50,6 +50,8 @@ static const std::vector<quant_option> QUANT_OPTIONS = {
     { "Q1_0_ROCMFPT",          LLAMA_FTYPE_MOSTLY_Q1_0_ROCMFPT,          " 1.75 bpw ROCmFP-T, ternary codes, UE4M3 scale per 64", },
     { "ROCMIQ2_XXS",           LLAMA_FTYPE_MOSTLY_ROCMIQ2_XXS,           " 2.06 bpw ROCmIQ2_XXS, iq2xxs grid + shift, 16-bit scale word", },
     { "ROCMIQ1_S",             LLAMA_FTYPE_MOSTLY_ROCMIQ1_S,             " 1.56 bpw ROCmIQ1_S, 64 x 4 codebook, 16-bit scale word", },
+    { "ROCMIQ_STRIX_FAST",     LLAMA_FTYPE_MOSTLY_ROCMIQ_STRIX_FAST,     " MoE Strix Halo speed pair: ROCmIQ1_S/ROCmIQ2_XXS experts, Q4_K dense, F16 router", },
+    { "ROCMIQ_STRIX",          LLAMA_FTYPE_MOSTLY_ROCMIQ_STRIX,          " MoE Strix Halo quality pair: same experts, Q5_K dense, Q6_K head, F16 router", },
     { "Q6_0_ROCMFPX",          LLAMA_FTYPE_MOSTLY_Q6_0_ROCMFPX,          " 6.50 bpw ROCmFPx experimental, ROCm/Vulkan staging", },
     { "Q8_0_ROCMFPX",          LLAMA_FTYPE_MOSTLY_Q8_0_ROCMFPX,          " 8.25 bpw ROCmFPx experimental, ROCm/Vulkan staging", },
     { "Q4_0_ROCMI4",           LLAMA_FTYPE_MOSTLY_Q4_0_ROCMI4,           " 4.25 bpw native signed-nibble 4-bit (no codebook)", },

@@ -211,6 +211,9 @@ struct quantize_state_impl {
     // used to figure out if a model has tied embeddings (tok_embd shares weights with output)
     bool has_tied_embeddings = true; // assume tied until we see output.weight
 
+    // routed experts with a separate gate (GLU experts), for the ROCMIQ_STRIX pair
+    bool has_gate_exps = false;
+
     // tensor type override patterns (compiled once, used twice)
     std::vector<std::pair<std::regex, ggml_type>> tensor_type_patterns;
 
@@ -442,7 +445,8 @@ static bool tensor_allows_quantization(const llama_model_quantize_params * param
     // (an F32 router is read in full for every token: 2 MiB per layer on a 256-expert, 2048-wide model)
     // NOTE: can't use LLM_TN here because the layer number is not known
     if (name.find("ffn_gate_inp.weight") != std::string::npos) {
-        bool half_router = false;
+        bool half_router = params->ftype == LLAMA_FTYPE_MOSTLY_ROCMIQ_STRIX_FAST ||
+                           params->ftype == LLAMA_FTYPE_MOSTLY_ROCMIQ_STRIX;
         if (params->tt_overrides) {
             for (const auto * p = params->tt_overrides; p->pattern != nullptr; p++) {
                 if (std::string(p->pattern).find("ffn_gate_inp") != std::string::npos &&
@@ -655,7 +659,56 @@ static double bits_per_weight(ggml_type t) {
 }
 
 // internal standard logic for selecting the target tensor type based on tensor category, ftype, and model arch
+// ROCMIQ_STRIX_FAST / ROCMIQ_STRIX: the Strix Halo pair for MoE models. Decode reads every dense
+// tensor for each token, the routed experts only for the chosen ones, so the pair keeps the same
+// low-bit experts and differs in the dense precision (8060S profile, tools/strix-bed):
+//   routed gate/up   ROCmIQ1_S (fused up+gate kernel), routed down ROCmIQ2_XXS;
+//                    experts without a gate (up + down only) keep up in ROCmIQ2_XXS
+//   router           F16 (an F32 router costs ~1.3 ms per token on DeepSeek V4, no quality gain)
+//   dense / shared   Q4_K (fast, 198 GB/s) or Q5_K (quality)
+//   attention K/V    Q5_K or Q6_K; tensors under 1M weights, latent / attention-gate projections
+//                    and draft-acceptance projections Q8_0 (cheap, sensitive)
+//   output head      Q4_K or Q6_K; token_embd Q6_K or Q8_0; per-layer embedding tables IQ4_NL
+// A model without routed experts gets ROCmIQ2_XXS FFNs. Shape fallbacks run afterwards.
+static ggml_type rocmiq_strix_type(const quantize_state_impl & qs, const ggml_tensor * tensor, tensor_category category, bool fast) {
+    const std::string name = ggml_get_name(tensor);
+    const bool routed = tensor->ne[2] > 1 && name.find("_exps") != std::string::npos;
+    if (routed) {
+        return name.find("ffn_down") != std::string::npos || !qs.has_gate_exps ? GGML_TYPE_ROCMIQ2_XXS : GGML_TYPE_ROCMIQ1_S;
+    }
+    if (name.find("ffn_gate_inp.weight") != std::string::npos) {
+        return GGML_TYPE_F16;
+    }
+    if (name.find("per_layer_token_embd") != std::string::npos) {
+        return GGML_TYPE_IQ4_NL;
+    }
+    if (category == tensor_category::OUTPUT || (qs.has_tied_embeddings && category == tensor_category::TOKEN_EMBD)) {
+        return fast ? GGML_TYPE_Q4_K : GGML_TYPE_Q6_K;
+    }
+    if (category == tensor_category::TOKEN_EMBD) {
+        return fast ? GGML_TYPE_Q6_K : GGML_TYPE_Q8_0;
+    }
+    if (tensor->ne[0] * tensor->ne[1] * tensor->ne[2] <= 1024 * 1024 ||
+        category == tensor_category::FFN_LATENT || category == tensor_category::ATTENTION_GATE ||
+        tensor_is_draft_sensitive_projection(name.c_str())) {
+        return GGML_TYPE_Q8_0;
+    }
+    if (category_is_attn_v(category) || category == tensor_category::ATTENTION_K ||
+        name.find("attn_kv.weight") != std::string::npos) {
+        return fast ? GGML_TYPE_Q5_K : GGML_TYPE_Q6_K;
+    }
+    const bool ffn = category == tensor_category::FFN_UP || category == tensor_category::FFN_GATE ||
+                     category == tensor_category::FFN_DOWN;
+    if (ffn && qs.model.hparams.n_expert == 0) {
+        return GGML_TYPE_ROCMIQ2_XXS;
+    }
+    return fast ? GGML_TYPE_Q4_K : GGML_TYPE_Q5_K;
+}
+
 static ggml_type llama_tensor_get_type_impl(quantize_state_impl & qs, ggml_type new_type, const ggml_tensor * tensor, llama_ftype ftype, tensor_category category) {
+    if (ftype == LLAMA_FTYPE_MOSTLY_ROCMIQ_STRIX_FAST || ftype == LLAMA_FTYPE_MOSTLY_ROCMIQ_STRIX) {
+        return rocmiq_strix_type(qs, tensor, category, ftype == LLAMA_FTYPE_MOSTLY_ROCMIQ_STRIX_FAST);
+    }
     const std::string name = ggml_get_name(tensor);
 
     // TODO: avoid hardcoded tensor names - use the TN_* constants
@@ -1549,6 +1602,8 @@ ggml_type llama_ftype_get_default_type(llama_ftype ftype) {
         case LLAMA_FTYPE_MOSTLY_Q1_0_ROCMFPT: return GGML_TYPE_Q1_0_ROCMFPT;
         case LLAMA_FTYPE_MOSTLY_ROCMIQ2_XXS:  return GGML_TYPE_ROCMIQ2_XXS;
         case LLAMA_FTYPE_MOSTLY_ROCMIQ1_S:    return GGML_TYPE_ROCMIQ1_S;
+        case LLAMA_FTYPE_MOSTLY_ROCMIQ_STRIX_FAST: return GGML_TYPE_ROCMIQ1_S;
+        case LLAMA_FTYPE_MOSTLY_ROCMIQ_STRIX: return GGML_TYPE_ROCMIQ1_S;
         case LLAMA_FTYPE_MOSTLY_Q6_0_ROCMFPX: return GGML_TYPE_Q6_0_ROCMFPX;
         case LLAMA_FTYPE_MOSTLY_Q6_0_ROCMFPX_LEAN: return GGML_TYPE_Q6_0_ROCMFPX;
         case LLAMA_FTYPE_MOSTLY_Q8_0_ROCMFPX: return GGML_TYPE_Q8_0_ROCMFPX;
@@ -1620,6 +1675,9 @@ static void init_quantize_state_counters(quantize_state_impl & qs, std::vector<t
 
         if (cat == tensor_category::OUTPUT) {
             qs.has_tied_embeddings = false;
+        }
+        if (tm.name.find("ffn_gate_exps") != std::string::npos || tm.name.find("ffn_gate_up_exps") != std::string::npos) {
+            qs.has_gate_exps = true;
         }
     }
     qs.n_ffn_down = qs.n_ffn_gate = qs.n_ffn_up = (int)qs.model.hparams.n_layer_all;

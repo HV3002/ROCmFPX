@@ -179,6 +179,8 @@ extern "C" {
         LLAMA_FTYPE_MOSTLY_Q1_0_ROCMFPT          = 121, // ROCmFP-T 1.75 bpw, ternary codes, UE4M3 scale per 64
         LLAMA_FTYPE_MOSTLY_ROCMIQ2_XXS           = 122, // ROCmIQ2_XXS 2.0625 bpw, iq2xxs grid + shift, 16-bit scale word
         LLAMA_FTYPE_MOSTLY_ROCMIQ1_S             = 123, // ROCmIQ1_S 1.5625 bpw, 64 x 4 codebook, 16-bit scale word
+        LLAMA_FTYPE_MOSTLY_ROCMIQ_STRIX_FAST     = 124, // MoE: ROCmIQ1_S gate/up + ROCmIQ2_XXS down experts, Q4_K dense, F16 router
+        LLAMA_FTYPE_MOSTLY_ROCMIQ_STRIX          = 125, // MoE: same experts, Q5_K dense, Q6_K head, F16 router
 
         LLAMA_FTYPE_GUESSED = 1024, // not specified in the model file
     };

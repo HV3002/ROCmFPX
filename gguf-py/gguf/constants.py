@@ -6957,6 +6957,8 @@ class LlamaFileType(IntEnum):
     MOSTLY_Q1_0_ROCMFPT  = 121  # except 1d tensors
     MOSTLY_ROCMIQ2_XXS   = 122  # except 1d tensors
     MOSTLY_ROCMIQ1_S     = 123  # except 1d tensors
+    MOSTLY_ROCMIQ_STRIX_FAST = 124  # MoE Strix Halo speed pair
+    MOSTLY_ROCMIQ_STRIX  = 125  # MoE Strix Halo quality pair
 
     GUESSED              = 1024  # not specified in the model file
 
