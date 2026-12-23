@@ -12,6 +12,8 @@
 
 layout(constant_id = 0) const uint FaTypeK = GGML_TYPE_F32;
 layout(constant_id = 1) const uint FaBlockBytesK = 4;
+// one token per stream: score BT heads per pass instead of BT tokens, so the head loop has 1/BT of the load waits
+layout(constant_id = 2) const bool SINGLE_TOKEN = false;
 
 #include "flash_attn_dequant.glsl"
 
@@ -56,6 +58,7 @@ layout(push_constant) uniform PushConstants {
 shared f16vec4 k_tile[BK][HEAD_SIZE / 4 + 1];
 shared f16vec4 q_tile[BT][HEAD_SIZE / 4];
 shared float   w_tile[BT];
+shared float   h_part[BK][BT];
 
 void main() {
     const uint tid = gl_LocalInvocationID.x;
@@ -97,6 +100,48 @@ void main() {
 
     const uint kl = tid % BK;
     const uint tl = tid / BK;
+
+    if (SINGLE_TOKEN) {
+        float sum = 0.0;
+        for (uint h0 = 0; h0 < n_heads; h0 += BT) {
+            barrier();
+            [[unroll]] for (uint i = tid; i < BT * HEAD_SIZE / 4; i += WG_SIZE) {
+                const uint r = i / (HEAD_SIZE / 4);
+                const uint c4 = i % (HEAD_SIZE / 4);
+                vec4 v = vec4(0.0);
+                if (h0 + r < n_heads) {
+                    const uint q_base = (h0 + r) * q_nb1 + s * q_nb3 + c4 * 4;
+                    v = vec4(q[q_base], q[q_base + 1], q[q_base + 2], q[q_base + 3]);
+                }
+                q_tile[r][c4] = f16vec4(v);
+            }
+            if (tid < BT) {
+                w_tile[tid] = h0 + tid < n_heads ? weights[h0 + tid + s * w_nb3] : 0.0;
+            }
+            barrier();
+
+            [[unroll]] for (uint j = 0; j < TPI; ++j) {
+                const uint r = tl + j * TS;
+                float qk = 0.0;
+                [[unroll]] for (uint c4 = 0; c4 < HEAD_SIZE / 4; ++c4) {
+                    qk += float(dot(k_tile[kl][c4], q_tile[r][c4]));
+                }
+                h_part[kl][r] = max(qk, 0.0) * w_tile[r];
+            }
+            barrier();
+            // add the heads in order
+            if (tl == 0) {
+                [[unroll]] for (uint r = 0; r < BT; ++r) {
+                    sum += h_part[kl][r];
+                }
+            }
+        }
+        const uint ik1 = ik0 + kl;
+        if (tl == 0 && ik1 < n_kv) {
+            dst[ik1 + s * d_nb3] = sum + float(mask[ik1 + (s % n_masks) * m_nb3]);
+        }
+        return;
+    }
 
     float score[TPI];
     [[unroll]] for (uint j = 0; j < TPI; ++j) {

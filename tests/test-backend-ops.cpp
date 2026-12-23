@@ -11209,6 +11209,13 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
 
     // in-place tests
     test_cases.emplace_back(new test_rms_norm(GGML_TYPE_F32, {64, 5, 4, 3}, false, 1e-6f, true));
+    // DeepSeek V4.1 single-token shapes
+    test_cases.emplace_back(new test_rms_norm(GGML_TYPE_F32, {20480, 1, 1, 1}, false, 1e-6f, false));
+    test_cases.emplace_back(new test_rms_norm(GGML_TYPE_F32, {20480, 3, 1, 1}, false, 1e-6f, false));
+    for (int64_t kv : { 100, 256, 2048, 8192 }) {
+        test_cases.emplace_back(new test_lightning_indexer(128, 64, kv, 1, 1, 1, GGML_TYPE_F16));
+        test_cases.emplace_back(new test_lightning_indexer(128, 64, kv, 1, 3, 3, GGML_TYPE_F16));
+    }
     // shapes below exceed the CUDA gridDim.y/gridDim.z limit of 65535 (#27901)
     test_cases.emplace_back(new test_norm        (GGML_TYPE_F32, {4, 1, 65536, 1}, false, 1e-6f));
     test_cases.emplace_back(new test_rms_norm    (GGML_TYPE_F32, {4, 1, 65536, 1}, false, 1e-6f, false));

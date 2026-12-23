@@ -54,9 +54,9 @@ shared FLOAT_TYPE sumsh[BLOCK_SIZE];
 
 // Rows of up to RMS_CACHE values per thread keep x and the multiplier in registers,
 // so every load is issued before the reduction instead of after it.
-#define RMS_CACHE 16
+#define RMS_CACHE 40
 
-void rms_norm(uint num_iters) {
+void rms_norm(uint num_iters, const bool allow_cache) {
     const uint ncols     = p.ne00;
     const uint nrows     = gl_NumWorkGroups.x;
     const uint nchannels = p.ne02;
@@ -86,11 +86,12 @@ void rms_norm(uint num_iters) {
 #endif
             FLOAT_TYPE sum = FLOAT_TYPE(0.0f); // partial sum for thread in warp
 
-            const bool cached = num_iters <= RMS_CACHE;
+            const bool cached = allow_cache;
+            const uint n_cache = num_iters > 16 ? RMS_CACHE : 16; // short rows must not pay for the long case
             FLOAT_TYPE xa[RMS_CACHE];
             FLOAT_TYPE xb[RMS_CACHE];
             if (cached) {
-                [[unroll]] for (uint idx = 0; idx < RMS_CACHE; ++idx) {
+                [[unroll]] for (uint idx = 0; idx < n_cache; ++idx) {
                     const uint col = tid + idx * BLOCK_SIZE;
                     xa[idx] = FLOAT_TYPE(0);
                     xb[idx] = FLOAT_TYPE(0);
@@ -128,7 +129,7 @@ void rms_norm(uint num_iters) {
             const FLOAT_TYPE scale = inversesqrt(mean + FLOAT_TYPE(p.param1));
 
             if (cached) {
-                [[unroll]] for (uint idx = 0; idx < RMS_CACHE; ++idx) {
+                [[unroll]] for (uint idx = 0; idx < n_cache; ++idx) {
                     const uint col = tid + idx * BLOCK_SIZE;
                     if (idx >= num_iters || col >= ncols) {
                         continue;
@@ -202,25 +203,27 @@ void main() {
     // instantiate the rms_norm function for several different
     // dimensions, to allow loop unrolling
     uint num_blocks = (p.ne00 + BLOCK_SIZE - 1) / BLOCK_SIZE;
-    if (num_blocks > 32) {
-        rms_norm(num_blocks);
+    if (num_blocks == 40) {
+        rms_norm(40, true); // hyper-connection rows (4 x 5120)
+    } else if (num_blocks > 32) {
+        rms_norm(num_blocks, false);
     } else if (num_blocks > 16) {
-        rms_norm(32);
+        rms_norm(32, false);
     } else if (num_blocks > 12) {
-        rms_norm(16);
+        rms_norm(16, true);
     } else if (num_blocks > 10) {
-        rms_norm(12);
+        rms_norm(12, true);
     } else if (num_blocks > 8) {
-        rms_norm(10);
+        rms_norm(10, true);
     } else if (num_blocks > 4) {
-        rms_norm(8);
+        rms_norm(8, true);
     } else if (num_blocks == 4) {
-        rms_norm(4);
+        rms_norm(4, true);
     } else if (num_blocks == 3) {
-        rms_norm(3);
+        rms_norm(3, true);
     } else if (num_blocks == 2) {
-        rms_norm(2);
+        rms_norm(2, true);
     } else if (num_blocks == 1) {
-        rms_norm(1);
+        rms_norm(1, true);
     }
 }

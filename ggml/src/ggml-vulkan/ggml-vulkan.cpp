@@ -3879,7 +3879,8 @@ void ggml_vk_load_shaders(vk_device& device, vk_pipeline requested) {
 
     for (ggml_type k_type : lightning_indexer_k_types) {
         const std::string name = "lightning_indexer_" + std::string(ggml_type_name(k_type)) + "_k_f32";
-        ggml_vk_create_pipeline(device, device->pipeline_lightning_indexer_f32[k_type], name.c_str(), lightning_indexer_f32_len, lightning_indexer_f32_data, "main", 5, sizeof(vk_op_lightning_indexer_push_constants), {1, 1, 1}, {(uint32_t)k_type, fa_block_bytes(k_type)}, 1, true);
+        ggml_vk_create_pipeline(device, device->pipeline_lightning_indexer_f32[k_type], name.c_str(), lightning_indexer_f32_len, lightning_indexer_f32_data, "main", 5, sizeof(vk_op_lightning_indexer_push_constants), {1, 1, 1}, {(uint32_t)k_type, fa_block_bytes(k_type), 0}, 1, true);
+        ggml_vk_create_pipeline(device, device->pipeline_lightning_indexer_single_f32[k_type], (name + "_single").c_str(), lightning_indexer_f32_len, lightning_indexer_f32_data, "main", 5, sizeof(vk_op_lightning_indexer_push_constants), {1, 1, 1}, {(uint32_t)k_type, fa_block_bytes(k_type), 1}, 1, true);
     }
 
     {
@@ -10709,6 +10710,12 @@ void ggml_vk_lightning_indexer(ggml_backend_vk_context * ctx, vk_context& subctx
     const uint32_t n_tokens  = q->ne[2];
     const uint32_t n_streams = q->ne[3];
     const uint32_t n_masks   = m->ne[3];
+
+    static const bool no_single = getenv("GGML_VK_NO_IDX_SINGLE") != nullptr;
+    if (n_tokens == 1 && !no_single) {
+        pipeline = ctx->device->pipeline_lightning_indexer_single_f32[k->type];
+        ggml_pipeline_request_descriptor_sets(ctx, pipeline, 1);
+    }
 
     // one workgroup per tile of 64 keys and 8 tokens, see lightning_indexer.comp
     const uint32_t n_tiles_kv = CEIL_DIV(n_kv, 64);
