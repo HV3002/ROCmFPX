@@ -1600,6 +1600,39 @@ static __device__ __forceinline__ float vec_dot_rocmiq1_q8_1(
     return rocmfpx_rocmiq_sub_scale_cuda(bq->sc, sb / 2) * 0.03125f * __low2float(bq8_1[sb].ds) * sumi;
 }
 
+// trits 0..3 of a byte as codes 0..2 in the four bytes of the result
+static __device__ __forceinline__ uint32_t rocmfpg_codes4_cuda(const uint32_t v) {
+    const uint32_t lo = ((((v * 0x00090001u) & 0x00FF00FFu) * 3u) >> 8) & 0x00030003u;
+    const uint32_t hi = ((((v * 0x001B0003u) & 0x00FF00FFu) * 3u) >> 8) & 0x00030003u;
+    return lo | (hi << 8);
+}
+
+// ROCmFP-G: q8_1 block sb = groups 2*sb and 2*sb + 1, each with its own gain
+static __device__ __forceinline__ float vec_dot_rocmfpg_q8_1(
+    const void * __restrict__ vbq, const block_q8_1 * __restrict__ bq8_1, const int & kbx, const int & iqs) {
+
+    const block_rocmfpg * bq = (const block_rocmfpg *) vbq + kbx;
+    const int sb = iqs / 2;
+    const int * q8 = (const int *) bq8_1[sb].qs;
+
+    float sumf = 0.0f;
+#pragma unroll
+    for (int h = 0; h < 2; ++h) {
+        const int i = 2*sb + h;
+        int sumi = 0;
+        uint32_t last = ((rocmfpg_codes4_cuda(bq->qh[i / 4]) >> (8*(i % 4))) & 3u) << 24;
+#pragma unroll
+        for (int k = 0; k < 3; ++k) {
+            const uint32_t v = bq->qs[16*k + i];
+            sumi = ggml_cuda_dp4a((int) ((rocmfpg_codes4_cuda(v) + 0x7F7F7F7Fu) ^ 0x80808080u), q8[4*h + k], sumi);
+            last |= ((((v * 81u) & 255u) * 3u) >> 8) << (8*k);
+        }
+        sumi = ggml_cuda_dp4a((int) ((last + 0x7F7F7F7Fu) ^ 0x80808080u), q8[4*h + 3], sumi);
+        sumf += sumi * rocmfpg_gain_cuda((bq->g[i / 4] >> (2*(i % 4))) & 3u);
+    }
+    return rocmfpg_scale_cuda(bq, sb / 4) * __low2float(bq8_1[sb].ds) * sumf;
+}
+
 #define VDR_IQ2_XXS_Q8_1_MMVQ 2
 #define VDR_IQ2_XXS_Q8_1_MMQ  2
 

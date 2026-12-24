@@ -1,6 +1,7 @@
 #include "rocmfpx.h"
 
 #include <assert.h>
+#include <float.h>
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
@@ -1806,6 +1807,163 @@ bool rocmfpx_validate_row_data_fpl(const void * data, size_t nbytes) {
 
 bool rocmfpx_validate_row_data_fpt(const void * data, size_t nbytes) {
     return rocmfpx_validate_g64_scales((const uint8_t *) data, sizeof(block_rocmfpt), offsetof(block_rocmfpt, e), nbytes);
+}
+
+// ---------------------------------------------------------------- ROCmFP-G
+
+static const float rocmfpg_gain[4] = ROCMFPG_GAINS;
+
+// weight index of trit n of byte (qs = 0..47, qh = 48..51)
+static inline int rocmfpg_weight(int byte, int n) {
+    if (byte >= 48) {
+        return 16 * (4 * (byte - 48) + n) + 15;
+    }
+    return 16 * (byte % 16) + (n < 4 ? 4 * (byte / 16) + n : 12 + byte / 16);
+}
+
+// best gain index and codes of 16 weights for the block scale d, returns the weighted error
+static float rocmfpg_fit16(const float * x, const float * w, float d, uint8_t * gi, int8_t * q) {
+    float best = FLT_MAX;
+    for (int i = 0; i < 4; ++i) {
+        const float a = rocmfpg_gain[i] * d;
+        float err = 0.0f;
+        for (int j = 0; j < 16; ++j) {
+            const float ax = fabsf(x[j]);
+            const float r = ax > 0.5f * a ? ax - a : ax;
+            err += w[j] * r * r;
+        }
+        if (err < best) {
+            best = err;
+            *gi = (uint8_t) i;
+        }
+    }
+    const float a = rocmfpg_gain[*gi] * d;
+    for (int j = 0; j < 16; ++j) {
+        q[j] = (int8_t) (fabsf(x[j]) > 0.5f * a ? (x[j] > 0.0f ? 1 : -1) : 0);
+    }
+    return best;
+}
+
+static void rocmfpx_quantize_row_fpg_impl(const float * GGML_RESTRICT x, block_rocmfpg * GGML_RESTRICT y, int64_t k, const float * GGML_RESTRICT quant_weights) {
+    assert(k % QK_ROCMFPT == 0);
+    const float sigma2 = rocmfpx_row_sigma2(x, k);
+    for (int64_t ib = 0; ib < k / QK_ROCMFPT; ++ib) {
+        block_rocmfpg * yb = y + ib;
+        memset(yb, 0, sizeof(*yb));
+        uint8_t t[QK_ROCMFPT];
+        for (int h = 0; h < 2; ++h) {
+            const float * xh = x + ib * QK_ROCMFPT + h * 128;
+            float w[128];
+            float amax = 0.0f;
+            float sum = 0.0f;
+            for (int j = 0; j < 128; ++j) {
+                w[j] = quant_weights ? quant_weights[ib * QK_ROCMFPT + h * 128 + j] * sqrtf(sigma2 + xh[j] * xh[j]) : 1.0f;
+                amax = fmaxf(amax, fabsf(xh[j]));
+                sum += xh[j] * xh[j];
+            }
+            // starts: the largest weight at each gain (exact for data that is already in this format), and the rms
+            float best = FLT_MAX;
+            uint16_t best_d = 0;
+            uint8_t best_g[8] = {0};
+            int8_t best_q[128] = {0};
+            for (int s = 0; s < 6 && amax > 0.0f; ++s) {
+                float d = s < 4 ? amax / rocmfpg_gain[s] : sqrtf(sum / 128.0f) * (s == 4 ? 1.2f : 1.6f);
+                for (int it = 0; it < 6; ++it) {
+                    const uint16_t dh = ggml_fp32_to_fp16(d);
+                    const float df = ggml_fp16_to_fp32(dh);
+                    if (!(df > 0.0f) || !isfinite(df)) {
+                        break;
+                    }
+                    uint8_t g[8] = {0};
+                    int8_t q[128];
+                    float err = 0.0f, num = 0.0f, den = 0.0f;
+                    for (int c = 0; c < 8; ++c) {
+                        err += rocmfpg_fit16(xh + 16 * c, w + 16 * c, df, &g[c], q + 16 * c);
+                        for (int j = 16 * c; j < 16 * c + 16; ++j) {
+                            const float v = rocmfpg_gain[g[c]] * q[j];
+                            num += w[j] * v * xh[j];
+                            den += w[j] * v * v;
+                        }
+                    }
+                    if (err < best) {
+                        best = err;
+                        best_d = dh;
+                        memcpy(best_g, g, sizeof(g));
+                        memcpy(best_q, q, sizeof(q));
+                    }
+                    if (!(den > 0.0f) || num / den == d) {
+                        break;
+                    }
+                    d = num / den;
+                }
+            }
+            yb->d[h] = best_d;
+            for (int c = 0; c < 8; ++c) {
+                yb->g[2 * h + c / 4] |= (uint8_t) (best_g[c] << (2 * (c % 4)));
+            }
+            for (int j = 0; j < 128; ++j) {
+                t[128 * h + j] = (uint8_t) (best_q[j] + 1);
+            }
+        }
+        for (int byte = 0; byte < 52; ++byte) {
+            uint16_t q = 0;
+            for (int n = 0; n < 5; ++n) {
+                q = (uint16_t) (q * 3 + (byte < 48 || n < 4 ? t[rocmfpg_weight(byte, n)] : 0));
+            }
+            const uint8_t v = (uint8_t) ((q * 256 + (243 - 1)) / 243);
+            if (byte < 48) {
+                yb->qs[byte] = v;
+            } else {
+                yb->qh[byte - 48] = v;
+            }
+        }
+    }
+}
+
+void rocmfpx_quantize_row_fpg_ref(const float * GGML_RESTRICT x, block_rocmfpg * GGML_RESTRICT y, int64_t k) {
+    rocmfpx_quantize_row_fpg_impl(x, y, k, NULL);
+}
+
+void rocmfpx_quantize_row_fpg(const float * GGML_RESTRICT x, void * GGML_RESTRICT y, int64_t k) {
+    rocmfpx_quantize_row_fpg_ref(x, (block_rocmfpg *) y, k);
+}
+
+void rocmfpx_dequantize_row_fpg(const block_rocmfpg * GGML_RESTRICT x, float * GGML_RESTRICT y, int64_t k) {
+    static const uint8_t pow3[5] = { 1, 3, 9, 27, 81 };
+    assert(k % QK_ROCMFPT == 0);
+    for (int64_t ib = 0; ib < k / QK_ROCMFPT; ++ib) {
+        float * yb = y + ib * QK_ROCMFPT;
+        const float d[2] = { ggml_fp16_to_fp32(x[ib].d[0]), ggml_fp16_to_fp32(x[ib].d[1]) };
+        for (int byte = 0; byte < 52; ++byte) {
+            const uint8_t v = byte < 48 ? x[ib].qs[byte] : x[ib].qh[byte - 48];
+            for (int n = 0; n < (byte < 48 ? 5 : 4); ++n) {
+                const uint8_t q = (uint8_t) (v * pow3[n]);
+                const int w = rocmfpg_weight(byte, n);
+                yb[w] = (float) ((((uint16_t) q * 3) >> 8) - 1) * rocmfpg_gain[(x[ib].g[w / 64] >> (2 * (w / 16 % 4))) & 3] * d[w / 128];
+            }
+        }
+    }
+}
+
+size_t rocmfpx_quantize_fpg(const float * GGML_RESTRICT src, void * GGML_RESTRICT dst, int64_t nrows, int64_t n_per_row, const float * imatrix) {
+    const size_t row_size = (size_t) (n_per_row / QK_ROCMFPT) * sizeof(block_rocmfpg);
+    for (int64_t row = 0; row < nrows; ++row) {
+        rocmfpx_quantize_row_fpg_impl(src + row * n_per_row, (block_rocmfpg *) ((char *) dst + row * row_size), n_per_row, imatrix);
+    }
+    return (size_t) nrows * row_size;
+}
+
+bool rocmfpx_validate_row_data_fpg(const void * data, size_t nbytes) {
+    const block_rocmfpg * x = (const block_rocmfpg *) data;
+    if (nbytes % sizeof(block_rocmfpg) != 0) {
+        return false;
+    }
+    for (size_t i = 0; i < nbytes / sizeof(block_rocmfpg); ++i) {
+        if ((x[i].d[0] & 0x7C00) == 0x7C00 || (x[i].d[1] & 0x7C00) == 0x7C00) {
+            return false; // inf or nan
+        }
+    }
+    return true;
 }
 
 // ---------------------------------------------------------------- ROCmIQ2_XXS / ROCmIQ1_S

@@ -5609,6 +5609,13 @@ bool ggml_validate_row_data(enum ggml_type type, const void * data, size_t nbyte
                     return false;
                 }
             } break;
+        case GGML_TYPE_Q1_0_ROCMFPG:
+            {
+                if (!rocmfpx_validate_row_data_fpg(data, nbytes)) {
+                    fprintf(stderr, "%s: invalid ROCmFP-G row data\n", __func__);
+                    return false;
+                }
+            } break;
         case GGML_TYPE_ROCMIQ2_XXS:
             {
                 if (!rocmfpx_validate_row_data_rocmiq2(data, nbytes)) {

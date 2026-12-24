@@ -1103,6 +1103,13 @@ struct ggml_cuda_type_traits<GGML_TYPE_ROCMIQ1_S> {
 };
 
 template<>
+struct ggml_cuda_type_traits<GGML_TYPE_Q1_0_ROCMFPG> {
+    static constexpr int qk = QK_ROCMFPT;
+    static constexpr int qr = 4;
+    static constexpr int qi = QK_ROCMFPT / (4 * 4);
+};
+
+template<>
 struct ggml_cuda_type_traits<GGML_TYPE_Q2_0_ROCMFPX> {
     static constexpr int qk = QK_ROCMFP2;
     static constexpr int qr = QR_ROCMFP2;

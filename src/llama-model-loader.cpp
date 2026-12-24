@@ -82,6 +82,7 @@ const char * llama_ftype_name(llama_ftype ftype) {
         case LLAMA_FTYPE_MOSTLY_Q2_0_ROCMFPX: name = LLAMA_FTYPE_PREFIX "Q2_0_ROCMFPX"; break;
         case LLAMA_FTYPE_MOSTLY_Q2_0_ROCMFPL: name = LLAMA_FTYPE_PREFIX "Q2_0_ROCMFPL"; break;
         case LLAMA_FTYPE_MOSTLY_Q1_0_ROCMFPT: name = LLAMA_FTYPE_PREFIX "Q1_0_ROCMFPT"; break;
+        case LLAMA_FTYPE_MOSTLY_Q1_0_ROCMFPG: name = LLAMA_FTYPE_PREFIX "Q1_0_ROCMFPG"; break;
         case LLAMA_FTYPE_MOSTLY_ROCMIQ2_XXS:  name = LLAMA_FTYPE_PREFIX "ROCMIQ2_XXS"; break;
         case LLAMA_FTYPE_MOSTLY_ROCMIQ1_S:    name = LLAMA_FTYPE_PREFIX "ROCMIQ1_S"; break;
         case LLAMA_FTYPE_MOSTLY_ROCMIQ_STRIX_FAST: name = LLAMA_FTYPE_PREFIX "ROCMIQ_STRIX_FAST"; break;
@@ -789,6 +790,7 @@ llama_model_loader::llama_model_loader(
             case GGML_TYPE_Q2_0_ROCMFPX: ftype = LLAMA_FTYPE_MOSTLY_Q2_0_ROCMFPX; break;
             case GGML_TYPE_Q2_0_ROCMFPL: ftype = LLAMA_FTYPE_MOSTLY_Q2_0_ROCMFPL; break;
             case GGML_TYPE_Q1_0_ROCMFPT: ftype = LLAMA_FTYPE_MOSTLY_Q1_0_ROCMFPT; break;
+            case GGML_TYPE_Q1_0_ROCMFPG: ftype = LLAMA_FTYPE_MOSTLY_Q1_0_ROCMFPG; break;
             case GGML_TYPE_ROCMIQ2_XXS:  ftype = LLAMA_FTYPE_MOSTLY_ROCMIQ2_XXS; break;
             case GGML_TYPE_ROCMIQ1_S:    ftype = LLAMA_FTYPE_MOSTLY_ROCMIQ1_S; break;
             case GGML_TYPE_Q6_0_ROCMFPX: ftype = LLAMA_FTYPE_MOSTLY_Q6_0_ROCMFPX; break;

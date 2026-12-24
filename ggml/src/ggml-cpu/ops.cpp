@@ -1262,6 +1262,7 @@ void ggml_compute_forward_acc(
         case GGML_TYPE_Q2_0_ROCMFPX:
         case GGML_TYPE_Q2_0_ROCMFPL:
         case GGML_TYPE_Q1_0_ROCMFPT:
+        case GGML_TYPE_Q1_0_ROCMFPG:
         case GGML_TYPE_ROCMIQ2_XXS:
         case GGML_TYPE_ROCMIQ1_S:
         case GGML_TYPE_Q3_0_ROCMFPX:
@@ -4942,6 +4943,7 @@ void ggml_compute_forward_out_prod(
         case GGML_TYPE_Q2_0_ROCMFPX:
         case GGML_TYPE_Q2_0_ROCMFPL:
         case GGML_TYPE_Q1_0_ROCMFPT:
+        case GGML_TYPE_Q1_0_ROCMFPG:
         case GGML_TYPE_ROCMIQ2_XXS:
         case GGML_TYPE_ROCMIQ1_S:
         case GGML_TYPE_Q3_0_ROCMFPX:
@@ -5505,6 +5507,7 @@ void ggml_compute_forward_get_rows(
         case GGML_TYPE_Q2_0_ROCMFPX:
         case GGML_TYPE_Q2_0_ROCMFPL:
         case GGML_TYPE_Q1_0_ROCMFPT:
+        case GGML_TYPE_Q1_0_ROCMFPG:
         case GGML_TYPE_ROCMIQ2_XXS:
         case GGML_TYPE_ROCMIQ1_S:
         case GGML_TYPE_Q6_0_ROCMFPX:
@@ -6276,6 +6279,7 @@ void ggml_compute_forward_clamp(
         case GGML_TYPE_Q2_0_ROCMFPX:
         case GGML_TYPE_Q2_0_ROCMFPL:
         case GGML_TYPE_Q1_0_ROCMFPT:
+        case GGML_TYPE_Q1_0_ROCMFPG:
         case GGML_TYPE_ROCMIQ2_XXS:
         case GGML_TYPE_ROCMIQ1_S:
         case GGML_TYPE_Q3_0_ROCMFPX:

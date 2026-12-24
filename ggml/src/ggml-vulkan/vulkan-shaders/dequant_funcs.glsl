@@ -655,6 +655,31 @@ vec4 dequantize4(uint ib, uint iqs, uint a_offset) {
 }
 #endif
 
+#if defined(DATA_A_ROCMFPG)
+float rocmfpg_dequant1(uint ib, uint w, uint a_offset) {
+    const uint i = w >> 4u;
+    const uint r = w & 15u;
+    uint q;
+    if (r < 12u) {
+        q = rocmfpg_code(uint(data_a[a_offset + ib].qs[16u * (r >> 2u) + i]), r & 3u);
+    } else if (r < 15u) {
+        q = rocmfpg_code5(uint(data_a[a_offset + ib].qs[16u * (r - 12u) + i]));
+    } else {
+        q = rocmfpg_code(uint(data_a[a_offset + ib].qh[i >> 2u]), i & 3u);
+    }
+    const uint gi = (uint(data_a[a_offset + ib].g[w >> 6u]) >> (2u * (i & 3u))) & 3u;
+    return (float(q) - 1.0) * rocmfpg_gain(gi) * float(data_a[a_offset + ib].d[w >> 7u]);
+}
+
+vec2 dequantize(uint ib, uint iqs, uint a_offset) {
+    return vec2(rocmfpg_dequant1(ib, iqs, a_offset), rocmfpg_dequant1(ib, iqs + 1u, a_offset));
+}
+
+vec4 dequantize4(uint ib, uint iqs, uint a_offset) {
+    return vec4(dequantize(ib, iqs, a_offset), dequantize(ib, iqs + 2u, a_offset));
+}
+#endif
+
 #if defined(DATA_A_ROCMFPX_FP3)
 uint rocmfpx_fp3_get_bits(uint ib, uint bit_pos, uint a_offset) {
     uint code = 0u;
@@ -822,7 +847,7 @@ vec2 get_dm(uint ib, uint a_offset) {
 }
 #endif
 
-#if defined(DATA_A_ROCMFPX_FAMILY)
+#if defined(DATA_A_ROCMFPX_FAMILY) || defined(DATA_A_ROCMFPG)
 vec2 get_dm(uint ib, uint a_offset) {
     return vec2(1, 0);
 }

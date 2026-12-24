@@ -1,0 +1,90 @@
+#version 450
+#extension GL_EXT_shader_explicit_arithmetic_types : require
+
+#include "mul_mat_vec_base.glsl"
+
+layout(local_size_x_id = 0, local_size_y = 1, local_size_z = 1) in;
+
+FLOAT_TYPE temp[NUM_COLS][NUM_ROWS];
+
+// Decoding a base-3 byte costs about six integer ops per trit. A table in shared memory replaces that:
+// fpg_lut[v].x = trits 0..3 of byte v as 0..2 in four bytes, .y = trit 4. One 8 byte read per code byte.
+shared uvec2 fpg_lut[256];
+
+void init_fpg_shmem() {
+    for (uint v = gl_LocalInvocationIndex; v < 256u; v += gl_WorkGroupSize.x) {
+        fpg_lut[v] = uvec2(rocmfpg_codes4(v), rocmfpg_code5(v));
+    }
+    barrier();
+}
+
+vec4 fpg_bytes(const uint x) {
+    return vec4(float(x & 255u), float((x >> 8) & 255u), float((x >> 16) & 255u), float(x >> 24));
+}
+
+// 16 lanes per block: lane l owns group l (weights 16l .. 16l+15), which has one gain and one scale.
+// B values of a block are loaded once and reused for every row.
+void compute_outputs(const uint first_row, const uint num_rows) {
+    uint a_offset, b_offset, d_offset;
+    get_offsets(a_offset, b_offset, d_offset);
+
+    const uint nb = p.ncols / QUANT_K;
+    const uint tid = gl_LocalInvocationID.x;
+    const uint l = tid % 16u;
+    const uint bstep = gl_WorkGroupSize.x / 16u;
+
+    [[unroll]] for (uint j = 0; j < NUM_COLS; ++j) {
+        [[unroll]] for (uint i = 0; i < NUM_ROWS; ++i) {
+            temp[j][i] = FLOAT_TYPE(0);
+        }
+    }
+
+    [[unroll]] for (uint jcol = 0; jcol < NUM_COLS; ++jcol) {
+        const uint b_base = jcol * p.batch_stride_b + b_offset;
+        for (uint i = tid / 16u; i < nb; i += bstep) {
+            const uint bi = b_base + i * QUANT_K;
+            const uint bl = bi + 16u * l;
+            const vec4 b0 = vec4(data_b[bl      ], data_b[bl +  1u], data_b[bl +  2u], data_b[bl +  3u]);
+            const vec4 b1 = vec4(data_b[bl +  4u], data_b[bl +  5u], data_b[bl +  6u], data_b[bl +  7u]);
+            const vec4 b2 = vec4(data_b[bl +  8u], data_b[bl +  9u], data_b[bl + 10u], data_b[bl + 11u]);
+            const vec4 b3 = vec4(data_b[bl + 12u], data_b[bl + 13u], data_b[bl + 14u], data_b[bl + 15u]);
+
+            // the codes are trit + 1, so the sum of B is subtracted
+            const float b_sum = dot(b0 + b1 + b2 + b3, vec4(1.0));
+
+            for (uint nrow = 0; nrow < num_rows; ++nrow) {
+                const uint ib = a_offset + (first_row + nrow) * nb + i;
+                // 32-bit loads (byte loads are one instruction per byte on AMD); neighbouring lanes share the words
+                const uint sh = (l & 3u) * 8u;
+                const uvec2 t0 = fpg_lut[(data_a_packed32[ib].qs[l >> 2] >> sh) & 255u];
+                const uvec2 t1 = fpg_lut[(data_a_packed32[ib].qs[4u + (l >> 2)] >> sh) & 255u];
+                const uvec2 t2 = fpg_lut[(data_a_packed32[ib].qs[8u + (l >> 2)] >> sh) & 255u];
+                const uint t3 = fpg_lut[(data_a_packed32[ib].qs[12] >> (8u * (l >> 2))) & 255u].x;
+                const uint gi = (data_a_packed32[ib].g >> (2u * l)) & 3u;
+                const uint wd = data_a_packed32[ib].d >> (l < 8u ? 0u : 16u);
+
+                const float s = dot(fpg_bytes(t0.x), b0) + dot(fpg_bytes(t1.x), b1) + dot(fpg_bytes(t2.x), b2) +
+                                dot(vec4(float(t0.y & 255u), float(t1.y & 255u), float(t2.y & 255u), float((t3 >> sh) & 255u)), b3) - b_sum;
+
+                temp[jcol][nrow] += FLOAT_TYPE(s * (rocmfpg_gain(gi) * unpackHalf2x16(wd).x));
+            }
+        }
+    }
+
+    reduce_result(temp, d_offset, first_row, num_rows, tid);
+}
+
+void main() {
+    const uint first_row = NUM_ROWS * (gl_WorkGroupID.x + gl_NumWorkGroups.x * gl_WorkGroupID.z);
+
+    init_fpg_shmem();
+
+    if (first_row + NUM_ROWS <= p.stride_d) {
+        compute_outputs(first_row, NUM_ROWS);
+    } else {
+        if (first_row >= p.stride_d) {
+            return;
+        }
+        compute_outputs(first_row, min(NUM_ROWS, p.stride_d - first_row));
+    }
+}

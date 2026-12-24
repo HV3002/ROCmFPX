@@ -729,3 +729,32 @@ FLOAT_TYPE mmvq_dot_product(const uint ib_a, const uint iqs) {
     return FLOAT_TYPE(d * (float(q_sum) * float(cache_b_ds.x) - float(cache_b_ds.y)));
 }
 #endif
+
+#if defined(DATA_A_ROCMFPG)
+// q8_1 block c = groups 2c and 2c + 1; the codes are made signed because each group has its own gain
+uint rocmfpg_qbyte(const uint ib, const uint b) {
+    return (data_a_packed32[ib].qs[b >> 2u] >> (8u * (b & 3u))) & 255u;
+}
+
+FLOAT_TYPE mmvq_dot_product(const uint ib_a, const uint iqs) {
+    const uint ib = ib_a / 8;
+    const uint c = gl_LocalInvocationID.x % 8u;
+
+    int32_t q_sum[2] = int32_t[2](0, 0);
+    [[unroll]] for (uint h = 0; h < 2; ++h) {
+        const uint i = 2u * c + h;
+        uint last = rocmfpg_code(rocmfpg_qbyte(ib, 48u + (i >> 2u)), i & 3u) << 24;
+        [[unroll]] for (uint k = 0; k < 3; ++k) {
+            const uint v = rocmfpg_qbyte(ib, 16u * k + i);
+            q_sum[h] += dotPacked4x8EXT(int32_t((rocmfpg_codes4(v) + 0x7F7F7F7Fu) ^ 0x80808080u), cache_b_qs[4 * h + k]);
+            last |= rocmfpg_code5(v) << (8 * k);
+        }
+        q_sum[h] += dotPacked4x8EXT(int32_t((last + 0x7F7F7F7Fu) ^ 0x80808080u), cache_b_qs[4 * h + 3]);
+    }
+
+    const uint g = data_a_packed32[ib].g >> (4u * c);
+    const vec2 d = unpackHalf2x16(data_a_packed32[ib].d);
+    return FLOAT_TYPE(float(cache_b_ds.x) * (c < 4u ? d.x : d.y) *
+                      (float(q_sum[0]) * rocmfpg_gain(g & 3u) + float(q_sum[1]) * rocmfpg_gain((g >> 2u) & 3u)));
+}
+#endif

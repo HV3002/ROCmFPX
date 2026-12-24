@@ -1489,6 +1489,10 @@ static bool ggml_vk_matmul_shmem_support(const vk_device& device, const std::vec
         // ue4m3 lut + fpt_lut4[256] (vec4) + fpt_lut1[256] (mul_mat_vec_rocmfpt.comp)
         lut_size = 128u * (uint32_t)sizeof(float) + 256u * 16u + 256u * 4u;
         break;
+    case GGML_TYPE_Q1_0_ROCMFPG:
+        // fpg_lut[256] (uvec2) (mul_mat_vec_rocmfpg.comp)
+        lut_size = 256u * 8u;
+        break;
     case GGML_TYPE_ROCMIQ2_XXS:
         // ue4m3 lut + iq2xxs_grid[256] (uvec2)
         lut_size = 128u * (uint32_t)sizeof(float) + 256u * 8u;
@@ -2243,6 +2247,7 @@ void ggml_vk_load_shaders(vk_device& device, vk_pipeline requested) {
     X(GGML_TYPE_Q8_0_ROCMFPX, rocmfpx_fp8) \
     X(GGML_TYPE_Q2_0_ROCMFPL, rocmfpl) \
     X(GGML_TYPE_Q1_0_ROCMFPT, rocmfpt) \
+    X(GGML_TYPE_Q1_0_ROCMFPG, rocmfpg) \
     X(GGML_TYPE_ROCMIQ2_XXS, rocmiq2_xxs) \
     X(GGML_TYPE_ROCMIQ1_S, rocmiq1_s)
 #define FOR_EACH_LUT_FP4_TYPE(X) \
@@ -3003,6 +3008,8 @@ void ggml_vk_load_shaders(vk_device& device, vk_pipeline requested) {
         return is_rdna3_or_4 ? 4u : rows;
     };
     uint32_t rm_iq = 2 * rm_kq;
+    // ROCmFP-G copies a 2 KB table per workgroup: 8 rows are 4-5% faster than 4 on the 8060S
+    const uint32_t rm_fpg = 8;
 
     const bool use_subgroups = device->subgroup_arithmetic;
     // The Imagination proprietary compiler rejects the subgroup-only dequant mul_mat_vec
@@ -3077,6 +3084,7 @@ void ggml_vk_load_shaders(vk_device& device, vk_pipeline requested) {
             ggml_vk_create_pipeline(device, device->pipeline_dequant_mul_mat_vec_f32_f32[w][GGML_TYPE_Q8_0_ROCMFPX][i],  "mul_mat_vec_rocmfpx_fp8_f32_f32",  arr_dmmv_rocmfpx_fp8_f32_f32_len[reduc16],  arr_dmmv_rocmfpx_fp8_f32_f32_data[reduc16],  "main", mul_mat_vec_num_bindings, sizeof(vk_mat_vec_push_constants), {rm_iq, 1, 1}, {wg_size_subgroup16, rm_iq, i+1}, 1, true, use_subgroups16, force_subgroup_size16);
             ggml_vk_create_pipeline(device, device->pipeline_dequant_mul_mat_vec_f32_f32[w][GGML_TYPE_Q2_0_ROCMFPL][i],  "mul_mat_vec_rocmfpl_f32_f32",  arr_dmmv_rocmfpl_f32_f32_len[reduc16],  arr_dmmv_rocmfpl_f32_f32_data[reduc16],  "main", mul_mat_vec_num_bindings, sizeof(vk_mat_vec_push_constants), {rm_iq, 1, 1}, {wg_size_subgroup16, rm_iq, i+1}, 1, true, use_subgroups16, force_subgroup_size16);
             ggml_vk_create_pipeline(device, device->pipeline_dequant_mul_mat_vec_f32_f32[w][GGML_TYPE_Q1_0_ROCMFPT][i],  "mul_mat_vec_rocmfpt_f32_f32",  arr_dmmv_rocmfpt_f32_f32_len[reduc16],  arr_dmmv_rocmfpt_f32_f32_data[reduc16],  "main", mul_mat_vec_num_bindings, sizeof(vk_mat_vec_push_constants), {rm_iq, 1, 1}, {wg_size_subgroup16, rm_iq, i+1}, 1, true, use_subgroups16, force_subgroup_size16);
+            ggml_vk_create_pipeline(device, device->pipeline_dequant_mul_mat_vec_f32_f32[w][GGML_TYPE_Q1_0_ROCMFPG][i],  "mul_mat_vec_rocmfpg_f32_f32",  arr_dmmv_rocmfpg_f32_f32_len[reduc16],  arr_dmmv_rocmfpg_f32_f32_data[reduc16],  "main", mul_mat_vec_num_bindings, sizeof(vk_mat_vec_push_constants), {rm_fpg, 1, 1}, {wg_size_subgroup16, rm_fpg, i+1}, 1, true, use_subgroups16, force_subgroup_size16);
             ggml_vk_create_pipeline(device, device->pipeline_dequant_mul_mat_vec_f32_f32[w][GGML_TYPE_ROCMIQ2_XXS][i],  "mul_mat_vec_rocmiq2_xxs_f32_f32",  arr_dmmv_rocmiq2_xxs_f32_f32_len[reduc16],  arr_dmmv_rocmiq2_xxs_f32_f32_data[reduc16],  "main", mul_mat_vec_num_bindings, sizeof(vk_mat_vec_push_constants), {rm_iq, 1, 1}, {wg_size_subgroup16, rm_iq, i+1}, 1, true, use_subgroups16, force_subgroup_size16);
             ggml_vk_create_pipeline(device, device->pipeline_dequant_mul_mat_vec_f32_f32[w][GGML_TYPE_ROCMIQ1_S][i],  "mul_mat_vec_rocmiq1_s_f32_f32",  arr_dmmv_rocmiq1_s_f32_f32_len[reduc16],  arr_dmmv_rocmiq1_s_f32_f32_data[reduc16],  "main", mul_mat_vec_num_bindings, sizeof(vk_mat_vec_push_constants), {rm_iq, 1, 1}, {wg_size_subgroup16, rm_iq, i+1}, 1, true, use_subgroups16, force_subgroup_size16);
 
@@ -3116,6 +3124,7 @@ void ggml_vk_load_shaders(vk_device& device, vk_pipeline requested) {
             ggml_vk_create_pipeline(device, device->pipeline_dequant_mul_mat_vec_f16_f32[w][GGML_TYPE_Q8_0_ROCMFPX][i],  "mul_mat_vec_rocmfpx_fp8_f16_f32",  arr_dmmv_rocmfpx_fp8_f16_f32_len[reduc16],  arr_dmmv_rocmfpx_fp8_f16_f32_data[reduc16],  "main", mul_mat_vec_num_bindings, sizeof(vk_mat_vec_push_constants), {rm_iq, 1, 1}, {wg_size_subgroup16, rm_iq, i+1}, 1, true, use_subgroups16, force_subgroup_size16);
             ggml_vk_create_pipeline(device, device->pipeline_dequant_mul_mat_vec_f16_f32[w][GGML_TYPE_Q2_0_ROCMFPL][i],  "mul_mat_vec_rocmfpl_f16_f32",  arr_dmmv_rocmfpl_f16_f32_len[reduc16],  arr_dmmv_rocmfpl_f16_f32_data[reduc16],  "main", mul_mat_vec_num_bindings, sizeof(vk_mat_vec_push_constants), {rm_iq, 1, 1}, {wg_size_subgroup16, rm_iq, i+1}, 1, true, use_subgroups16, force_subgroup_size16);
             ggml_vk_create_pipeline(device, device->pipeline_dequant_mul_mat_vec_f16_f32[w][GGML_TYPE_Q1_0_ROCMFPT][i],  "mul_mat_vec_rocmfpt_f16_f32",  arr_dmmv_rocmfpt_f16_f32_len[reduc16],  arr_dmmv_rocmfpt_f16_f32_data[reduc16],  "main", mul_mat_vec_num_bindings, sizeof(vk_mat_vec_push_constants), {rm_iq, 1, 1}, {wg_size_subgroup16, rm_iq, i+1}, 1, true, use_subgroups16, force_subgroup_size16);
+            ggml_vk_create_pipeline(device, device->pipeline_dequant_mul_mat_vec_f16_f32[w][GGML_TYPE_Q1_0_ROCMFPG][i],  "mul_mat_vec_rocmfpg_f16_f32",  arr_dmmv_rocmfpg_f16_f32_len[reduc16],  arr_dmmv_rocmfpg_f16_f32_data[reduc16],  "main", mul_mat_vec_num_bindings, sizeof(vk_mat_vec_push_constants), {rm_fpg, 1, 1}, {wg_size_subgroup16, rm_fpg, i+1}, 1, true, use_subgroups16, force_subgroup_size16);
             ggml_vk_create_pipeline(device, device->pipeline_dequant_mul_mat_vec_f16_f32[w][GGML_TYPE_ROCMIQ2_XXS][i],  "mul_mat_vec_rocmiq2_xxs_f16_f32",  arr_dmmv_rocmiq2_xxs_f16_f32_len[reduc16],  arr_dmmv_rocmiq2_xxs_f16_f32_data[reduc16],  "main", mul_mat_vec_num_bindings, sizeof(vk_mat_vec_push_constants), {rm_iq, 1, 1}, {wg_size_subgroup16, rm_iq, i+1}, 1, true, use_subgroups16, force_subgroup_size16);
             ggml_vk_create_pipeline(device, device->pipeline_dequant_mul_mat_vec_f16_f32[w][GGML_TYPE_ROCMIQ1_S][i],  "mul_mat_vec_rocmiq1_s_f16_f32",  arr_dmmv_rocmiq1_s_f16_f32_len[reduc16],  arr_dmmv_rocmiq1_s_f16_f32_data[reduc16],  "main", mul_mat_vec_num_bindings, sizeof(vk_mat_vec_push_constants), {rm_iq, 1, 1}, {wg_size_subgroup16, rm_iq, i+1}, 1, true, use_subgroups16, force_subgroup_size16);
 
@@ -3143,6 +3152,7 @@ void ggml_vk_load_shaders(vk_device& device, vk_pipeline requested) {
                 ggml_vk_create_pipeline(device, device->pipeline_dequant_mul_mat_vec_q8_1_f32[w][GGML_TYPE_ROCMIQ2_XXS][i], "mul_mat_vec_rocmiq2_xxs_q8_1_f32", arr_dmmv_rocmiq2_xxs_q8_1_f32_len[reduc], arr_dmmv_rocmiq2_xxs_q8_1_f32_data[reduc], "main", mul_mat_vec_num_bindings, sizeof(vk_mat_vec_push_constants), {1*rm_iq_int(i), 1, 1}, {wg_size_subgroup_int, 1*rm_iq_int(i), i+1}, 1, true, use_subgroups, subgroup_size_int);
                 ggml_vk_create_pipeline(device, device->pipeline_dequant_mul_mat_vec_q8_1_f32[w][GGML_TYPE_ROCMIQ1_S][i], "mul_mat_vec_rocmiq1_s_q8_1_f32", arr_dmmv_rocmiq1_s_q8_1_f32_len[reduc], arr_dmmv_rocmiq1_s_q8_1_f32_data[reduc], "main", mul_mat_vec_num_bindings, sizeof(vk_mat_vec_push_constants), {1*rm_iq_int(i), 1, 1}, {wg_size_subgroup_int, 1*rm_iq_int(i), i+1}, 1, true, use_subgroups, subgroup_size_int);
                 ggml_vk_create_pipeline(device, device->pipeline_dequant_mul_mat_vec_q8_1_f32[w][GGML_TYPE_Q1_0_ROCMFPT][i], "mul_mat_vec_rocmfpt_q8_1_f32", arr_dmmv_rocmfpt_q8_1_f32_len[reduc], arr_dmmv_rocmfpt_q8_1_f32_data[reduc], "main", mul_mat_vec_num_bindings, sizeof(vk_mat_vec_push_constants), {1*rm_iq_int(i), 1, 1}, {wg_size_subgroup_int, 1*rm_iq_int(i), i+1}, 1, true, use_subgroups, subgroup_size_int);
+                ggml_vk_create_pipeline(device, device->pipeline_dequant_mul_mat_vec_q8_1_f32[w][GGML_TYPE_Q1_0_ROCMFPG][i], "mul_mat_vec_rocmfpg_q8_1_f32", arr_dmmv_rocmfpg_q8_1_f32_len[reduc], arr_dmmv_rocmfpg_q8_1_f32_data[reduc], "main", mul_mat_vec_num_bindings, sizeof(vk_mat_vec_push_constants), {1*rm_iq_int(i), 1, 1}, {wg_size_subgroup_int, 1*rm_iq_int(i), i+1}, 1, true, use_subgroups, subgroup_size_int);
                 ggml_vk_create_pipeline(device, device->pipeline_dequant_mul_mat_vec_q8_1_f32[w][GGML_TYPE_IQ1_M][i], "mul_mat_vec_iq1_m_q8_1_f32", arr_dmmv_iq1_m_q8_1_f32_len[reduc], arr_dmmv_iq1_m_q8_1_f32_data[reduc], "main", mul_mat_vec_num_bindings, sizeof(vk_mat_vec_push_constants), {1*rm_iq_int(i), 1, 1}, {wg_size_subgroup_int, 1*rm_iq_int(i), i+1}, 1, true, use_subgroups, subgroup_size_int);
                 ggml_vk_create_pipeline(device, device->pipeline_dequant_mul_mat_vec_q8_1_f32[w][GGML_TYPE_IQ4_XS][i], "mul_mat_vec_iq4_xs_q8_1_f32", arr_dmmv_iq4_xs_q8_1_f32_len[reduc], arr_dmmv_iq4_xs_q8_1_f32_data[reduc], "main", mul_mat_vec_num_bindings, sizeof(vk_mat_vec_push_constants), {rm_int_n(1*rm_stdq_int, i), 1, 1}, {wg_size_subgroup_int, rm_int_n(1*rm_stdq_int, i), i+1}, 1, true, use_subgroups, subgroup_size_int);
 
@@ -3188,6 +3198,7 @@ void ggml_vk_load_shaders(vk_device& device, vk_pipeline requested) {
         ggml_vk_create_pipeline(device, device->pipeline_dequant_mul_mat_vec_id_f32[w][GGML_TYPE_Q8_0_ROCMFPX],  "mul_mat_vec_id_rocmfpx_fp8_f32",  arr_dmmv_id_rocmfpx_fp8_f32_f32_len[reduc16],  arr_dmmv_id_rocmfpx_fp8_f32_f32_data[reduc16],  "main", mul_mat_vec_id_num_bindings, sizeof(vk_mat_vec_id_push_constants), {rm_iq, 1, 1}, {wg_size_subgroup16, rm_iq}, 1, true, use_subgroups16, force_subgroup_size16);
         ggml_vk_create_pipeline(device, device->pipeline_dequant_mul_mat_vec_id_f32[w][GGML_TYPE_Q2_0_ROCMFPL],  "mul_mat_vec_id_rocmfpl_f32",  arr_dmmv_id_rocmfpl_f32_f32_len[reduc16],  arr_dmmv_id_rocmfpl_f32_f32_data[reduc16],  "main", mul_mat_vec_id_num_bindings, sizeof(vk_mat_vec_id_push_constants), {rm_iq, 1, 1}, {wg_size_subgroup16, rm_iq}, 1, true, use_subgroups16, force_subgroup_size16);
         ggml_vk_create_pipeline(device, device->pipeline_dequant_mul_mat_vec_id_f32[w][GGML_TYPE_Q1_0_ROCMFPT],  "mul_mat_vec_id_rocmfpt_f32",  arr_dmmv_id_rocmfpt_f32_f32_len[reduc16],  arr_dmmv_id_rocmfpt_f32_f32_data[reduc16],  "main", mul_mat_vec_id_num_bindings, sizeof(vk_mat_vec_id_push_constants), {rm_iq, 1, 1}, {wg_size_subgroup16, rm_iq}, 1, true, use_subgroups16, force_subgroup_size16);
+        ggml_vk_create_pipeline(device, device->pipeline_dequant_mul_mat_vec_id_f32[w][GGML_TYPE_Q1_0_ROCMFPG],  "mul_mat_vec_id_rocmfpg_f32",  arr_dmmv_id_rocmfpg_f32_f32_len[reduc16],  arr_dmmv_id_rocmfpg_f32_f32_data[reduc16],  "main", mul_mat_vec_id_num_bindings, sizeof(vk_mat_vec_id_push_constants), {rm_iq, 1, 1}, {wg_size_subgroup16, rm_iq}, 1, true, use_subgroups16, force_subgroup_size16);
         ggml_vk_create_pipeline(device, device->pipeline_dequant_mul_mat_vec_id_f32[w][GGML_TYPE_ROCMIQ2_XXS],  "mul_mat_vec_id_rocmiq2_xxs_f32",  arr_dmmv_id_rocmiq2_xxs_f32_f32_len[reduc16],  arr_dmmv_id_rocmiq2_xxs_f32_f32_data[reduc16],  "main", mul_mat_vec_id_num_bindings, sizeof(vk_mat_vec_id_push_constants), {rm_iq, 1, 1}, {wg_size_subgroup16, rm_iq}, 1, true, use_subgroups16, force_subgroup_size16);
         ggml_vk_create_pipeline(device, device->pipeline_dequant_mul_mat_vec_id_f32[w][GGML_TYPE_ROCMIQ1_S],  "mul_mat_vec_id_rocmiq1_s_f32",  arr_dmmv_id_rocmiq1_s_f32_f32_len[reduc16],  arr_dmmv_id_rocmiq1_s_f32_f32_data[reduc16],  "main", mul_mat_vec_id_num_bindings, sizeof(vk_mat_vec_id_push_constants), {rm_iq, 1, 1}, {wg_size_subgroup16, rm_iq}, 1, true, use_subgroups16, force_subgroup_size16);
 
@@ -3247,6 +3258,7 @@ void ggml_vk_load_shaders(vk_device& device, vk_pipeline requested) {
             }
             ggml_vk_create_pipeline(device, device->pipeline_dequant_mul_mat_vec_id_q8_1_f32[w][GGML_TYPE_ROCMIQ1_S], "mul_mat_vec_id_rocmiq1_s_q8_1_f32", arr_dmmv_id_rocmiq1_s_q8_1_f32_len[reduc], arr_dmmv_id_rocmiq1_s_q8_1_f32_data[reduc], "main", mul_mat_vec_id_num_bindings, sizeof(vk_mat_vec_id_push_constants), {1*rm_iq_int(0), 1, 1}, {wg_size_subgroup_int, 1*rm_iq_int(0)}, 1, true, use_subgroups, subgroup_size_int);
             ggml_vk_create_pipeline(device, device->pipeline_dequant_mul_mat_vec_id_q8_1_f32[w][GGML_TYPE_Q1_0_ROCMFPT], "mul_mat_vec_id_rocmfpt_q8_1_f32", arr_dmmv_id_rocmfpt_q8_1_f32_len[reduc], arr_dmmv_id_rocmfpt_q8_1_f32_data[reduc], "main", mul_mat_vec_id_num_bindings, sizeof(vk_mat_vec_id_push_constants), {1*rm_iq_int(0), 1, 1}, {wg_size_subgroup_int, 1*rm_iq_int(0)}, 1, true, use_subgroups, subgroup_size_int);
+            ggml_vk_create_pipeline(device, device->pipeline_dequant_mul_mat_vec_id_q8_1_f32[w][GGML_TYPE_Q1_0_ROCMFPG], "mul_mat_vec_id_rocmfpg_q8_1_f32", arr_dmmv_id_rocmfpg_q8_1_f32_len[reduc], arr_dmmv_id_rocmfpg_q8_1_f32_data[reduc], "main", mul_mat_vec_id_num_bindings, sizeof(vk_mat_vec_id_push_constants), {1*rm_iq_int(0), 1, 1}, {wg_size_subgroup_int, 1*rm_iq_int(0)}, 1, true, use_subgroups, subgroup_size_int);
             ggml_vk_create_pipeline(device, device->pipeline_dequant_mul_mat_vec_id_q8_1_f32[w][GGML_TYPE_IQ1_M], "mul_mat_vec_id_iq1_m_q8_1_f32", arr_dmmv_id_iq1_m_q8_1_f32_len[reduc], arr_dmmv_id_iq1_m_q8_1_f32_data[reduc], "main", mul_mat_vec_id_num_bindings, sizeof(vk_mat_vec_id_push_constants), {1*rm_iq_int(0), 1, 1}, {wg_size_subgroup_int, 1*rm_iq_int(0)}, 1, true, use_subgroups, subgroup_size_int);
             ggml_vk_create_pipeline(device, device->pipeline_dequant_mul_mat_vec_id_q8_1_f32[w][GGML_TYPE_IQ4_XS], "mul_mat_vec_id_iq4_xs_q8_1_f32", arr_dmmv_id_iq4_xs_q8_1_f32_len[reduc], arr_dmmv_id_iq4_xs_q8_1_f32_data[reduc], "main", mul_mat_vec_id_num_bindings, sizeof(vk_mat_vec_id_push_constants), {rm_id(1*rm_stdq_int), 1, 1}, {wg_size_subgroup_int, rm_id(1*rm_stdq_int)}, 1, true, use_subgroups, subgroup_size_int);
 
@@ -3304,6 +3316,7 @@ void ggml_vk_load_shaders(vk_device& device, vk_pipeline requested) {
     ggml_vk_create_pipeline(device, device->pipeline_dequant[GGML_TYPE_Q8_0_ROCMFPX],  "dequant_rocmfpx_fp8",  dequant_rocmfpx_fp8_len,  dequant_rocmfpx_fp8_data,  "main", 2, 5 * sizeof(uint32_t), {256 * 16, 1, 1}, {}, 1);
     ggml_vk_create_pipeline(device, device->pipeline_dequant[GGML_TYPE_Q2_0_ROCMFPL],  "dequant_rocmfpl",  dequant_rocmfpl_len,  dequant_rocmfpl_data,  "main", 2, 5 * sizeof(uint32_t), {256 * 16, 1, 1}, {}, 1);
     ggml_vk_create_pipeline(device, device->pipeline_dequant[GGML_TYPE_Q1_0_ROCMFPT],  "dequant_rocmfpt",  dequant_rocmfpt_len,  dequant_rocmfpt_data,  "main", 2, 5 * sizeof(uint32_t), {256 * 16, 1, 1}, {}, 1);
+    ggml_vk_create_pipeline(device, device->pipeline_dequant[GGML_TYPE_Q1_0_ROCMFPG],  "dequant_rocmfpg",  dequant_rocmfpg_len,  dequant_rocmfpg_data,  "main", 2, 5 * sizeof(uint32_t), {256 * 16, 1, 1}, {}, 1);
     ggml_vk_create_pipeline(device, device->pipeline_dequant[GGML_TYPE_ROCMIQ2_XXS],  "dequant_rocmiq2_xxs",  dequant_rocmiq2_xxs_len,  dequant_rocmiq2_xxs_data,  "main", 2, 5 * sizeof(uint32_t), {256 * 16, 1, 1}, {}, 1);
     ggml_vk_create_pipeline(device, device->pipeline_dequant[GGML_TYPE_ROCMIQ1_S],  "dequant_rocmiq1_s",  dequant_rocmiq1_s_len,  dequant_rocmiq1_s_data,  "main", 2, 5 * sizeof(uint32_t), {256 * 16, 1, 1}, {}, 1);
 
@@ -3344,6 +3357,7 @@ void ggml_vk_load_shaders(vk_device& device, vk_pipeline requested) {
     ggml_vk_create_pipeline(device, device->pipeline_get_rows[GGML_TYPE_Q8_0_ROCMFPX],  "get_rows_rocmfpx_fp8",  get_rows_rocmfpx_fp8_len,  get_rows_rocmfpx_fp8_data,  "main", 3, sizeof(vk_op_binary_push_constants), {1024, 1, 1}, {}, 1);
     ggml_vk_create_pipeline(device, device->pipeline_get_rows[GGML_TYPE_Q2_0_ROCMFPL],  "get_rows_rocmfpl",  get_rows_rocmfpl_len,  get_rows_rocmfpl_data,  "main", 3, sizeof(vk_op_binary_push_constants), {1024, 1, 1}, {}, 1);
     ggml_vk_create_pipeline(device, device->pipeline_get_rows[GGML_TYPE_Q1_0_ROCMFPT],  "get_rows_rocmfpt",  get_rows_rocmfpt_len,  get_rows_rocmfpt_data,  "main", 3, sizeof(vk_op_binary_push_constants), {1024, 1, 1}, {}, 1);
+    ggml_vk_create_pipeline(device, device->pipeline_get_rows[GGML_TYPE_Q1_0_ROCMFPG],  "get_rows_rocmfpg",  get_rows_rocmfpg_len,  get_rows_rocmfpg_data,  "main", 3, sizeof(vk_op_binary_push_constants), {1024, 1, 1}, {}, 1);
     ggml_vk_create_pipeline(device, device->pipeline_get_rows[GGML_TYPE_ROCMIQ2_XXS],  "get_rows_rocmiq2_xxs",  get_rows_rocmiq2_xxs_len,  get_rows_rocmiq2_xxs_data,  "main", 3, sizeof(vk_op_binary_push_constants), {1024, 1, 1}, {}, 1);
     ggml_vk_create_pipeline(device, device->pipeline_get_rows[GGML_TYPE_ROCMIQ1_S],  "get_rows_rocmiq1_s",  get_rows_rocmiq1_s_len,  get_rows_rocmiq1_s_data,  "main", 3, sizeof(vk_op_binary_push_constants), {1024, 1, 1}, {}, 1);
     ggml_vk_create_pipeline(device, device->pipeline_get_rows[GGML_TYPE_I32],     "get_rows_i32",     get_rows_i32_len,     get_rows_i32_data,     "main", 3, sizeof(vk_op_binary_push_constants), {1024, 1, 1}, {}, 1);
@@ -3384,6 +3398,7 @@ void ggml_vk_load_shaders(vk_device& device, vk_pipeline requested) {
     ggml_vk_create_pipeline(device, device->pipeline_get_rows_f32[GGML_TYPE_Q8_0_ROCMFPX],  "get_rows_rocmfpx_fp8_f32",  get_rows_rocmfpx_fp8_f32_len,  get_rows_rocmfpx_fp8_f32_data,  "main", 3, sizeof(vk_op_binary_push_constants), {1024, 1, 1}, {}, 1);
     ggml_vk_create_pipeline(device, device->pipeline_get_rows_f32[GGML_TYPE_Q2_0_ROCMFPL],  "get_rows_rocmfpl_f32",  get_rows_rocmfpl_f32_len,  get_rows_rocmfpl_f32_data,  "main", 3, sizeof(vk_op_binary_push_constants), {1024, 1, 1}, {}, 1);
     ggml_vk_create_pipeline(device, device->pipeline_get_rows_f32[GGML_TYPE_Q1_0_ROCMFPT],  "get_rows_rocmfpt_f32",  get_rows_rocmfpt_f32_len,  get_rows_rocmfpt_f32_data,  "main", 3, sizeof(vk_op_binary_push_constants), {1024, 1, 1}, {}, 1);
+    ggml_vk_create_pipeline(device, device->pipeline_get_rows_f32[GGML_TYPE_Q1_0_ROCMFPG],  "get_rows_rocmfpg_f32",  get_rows_rocmfpg_f32_len,  get_rows_rocmfpg_f32_data,  "main", 3, sizeof(vk_op_binary_push_constants), {1024, 1, 1}, {}, 1);
     ggml_vk_create_pipeline(device, device->pipeline_get_rows_f32[GGML_TYPE_ROCMIQ2_XXS],  "get_rows_rocmiq2_xxs_f32",  get_rows_rocmiq2_xxs_f32_len,  get_rows_rocmiq2_xxs_f32_data,  "main", 3, sizeof(vk_op_binary_push_constants), {1024, 1, 1}, {}, 1);
     ggml_vk_create_pipeline(device, device->pipeline_get_rows_f32[GGML_TYPE_ROCMIQ1_S],  "get_rows_rocmiq1_s_f32",  get_rows_rocmiq1_s_f32_len,  get_rows_rocmiq1_s_f32_data,  "main", 3, sizeof(vk_op_binary_push_constants), {1024, 1, 1}, {}, 1);
     ggml_vk_create_pipeline(device, device->pipeline_get_rows_back_f32, "get_rows_back_f32", get_rows_back_f32_len, get_rows_back_f32_data, "main", 3, sizeof(vk_op_binary_push_constants), {256, 1, 1}, {}, 1, true);
@@ -5802,6 +5817,7 @@ vk_pipeline ggml_vk_get_to_fp16(ggml_backend_vk_context * ctx, ggml_type type) {
         case GGML_TYPE_Q8_0_ROCMFPX:
         case GGML_TYPE_Q2_0_ROCMFPL:
         case GGML_TYPE_Q1_0_ROCMFPT:
+        case GGML_TYPE_Q1_0_ROCMFPG:
         case GGML_TYPE_ROCMIQ2_XXS:
         case GGML_TYPE_ROCMIQ1_S:
         case GGML_TYPE_TQ1_0:
@@ -5841,6 +5857,7 @@ static vk_pipeline ggml_vk_get_dequantize_mul_mat_vec(ggml_backend_vk_context * 
             case GGML_TYPE_ROCMIQ2_XXS:
             case GGML_TYPE_ROCMIQ1_S:
             case GGML_TYPE_Q1_0_ROCMFPT:
+            case GGML_TYPE_Q1_0_ROCMFPG:
                 break;
             default:
                 return nullptr;
@@ -5882,6 +5899,7 @@ static vk_pipeline ggml_vk_get_dequantize_mul_mat_vec(ggml_backend_vk_context * 
         case GGML_TYPE_Q8_0_ROCMFPX:
         case GGML_TYPE_Q2_0_ROCMFPL:
         case GGML_TYPE_Q1_0_ROCMFPT:
+        case GGML_TYPE_Q1_0_ROCMFPG:
         case GGML_TYPE_ROCMIQ2_XXS:
         case GGML_TYPE_ROCMIQ1_S:
         case GGML_TYPE_TQ1_0:
@@ -5944,6 +5962,7 @@ static vk_pipeline ggml_vk_get_dequantize_mul_mat_vec_id(ggml_backend_vk_context
             case GGML_TYPE_ROCMIQ2_XXS:
             case GGML_TYPE_ROCMIQ1_S:
             case GGML_TYPE_Q1_0_ROCMFPT:
+            case GGML_TYPE_Q1_0_ROCMFPG:
                 break;
             case GGML_TYPE_IQ3_XXS: // only the short-row expert kernel
                 if (!ctx->device->mmvq_expert) {
@@ -5990,6 +6009,7 @@ static vk_pipeline ggml_vk_get_dequantize_mul_mat_vec_id(ggml_backend_vk_context
         case GGML_TYPE_Q8_0_ROCMFPX:
         case GGML_TYPE_Q2_0_ROCMFPL:
         case GGML_TYPE_Q1_0_ROCMFPT:
+        case GGML_TYPE_Q1_0_ROCMFPG:
         case GGML_TYPE_ROCMIQ2_XXS:
         case GGML_TYPE_ROCMIQ1_S:
         case GGML_TYPE_TQ1_0:
@@ -6955,6 +6975,10 @@ static bool ggml_vk_should_use_mmvq(const vk_device& device, uint32_t m, uint32_
         // ROCmIQ2_XXS: the float kernel is as fast or faster at every shape measured on the 8060S (k = 512 expert
         // rows, dense k = 2560 / 4096 / 10240), and it skips the Q8_1 activation pass, so never use MMVQ
         if (src0_type == GGML_TYPE_ROCMIQ2_XXS) {
+            return false;
+        }
+        // ROCmFP-G, one column: the float kernel is 1.4-2x faster (8060S, k = 1024 .. 19968)
+        if (src0_type == GGML_TYPE_Q1_0_ROCMFPG) {
             return false;
         }
         if (k < 2048) {
@@ -16262,6 +16286,7 @@ static bool ggml_backend_vk_device_supports_op(ggml_backend_dev_t dev, const ggm
                     case GGML_TYPE_Q8_0_ROCMFPX:
                     case GGML_TYPE_Q2_0_ROCMFPL:
                     case GGML_TYPE_Q1_0_ROCMFPT:
+                    case GGML_TYPE_Q1_0_ROCMFPG:
                     case GGML_TYPE_ROCMIQ2_XXS:
                     case GGML_TYPE_ROCMIQ1_S:
                     case GGML_TYPE_TQ1_0:
@@ -16386,6 +16411,7 @@ static bool ggml_backend_vk_device_supports_op(ggml_backend_dev_t dev, const ggm
                     case GGML_TYPE_Q8_0_ROCMFPX:
                     case GGML_TYPE_Q2_0_ROCMFPL:
                     case GGML_TYPE_Q1_0_ROCMFPT:
+                    case GGML_TYPE_Q1_0_ROCMFPG:
                     case GGML_TYPE_ROCMIQ2_XXS:
                     case GGML_TYPE_ROCMIQ1_S:
                     case GGML_TYPE_TQ1_0:

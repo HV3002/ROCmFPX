@@ -759,6 +759,14 @@ static const struct ggml_type_traits type_traits[GGML_TYPE_COUNT] = {
         .to_float                 = (ggml_to_float_t) rocmfpx_dequantize_row_fpt,
         .from_float_ref           = (ggml_from_float_t) rocmfpx_quantize_row_fpt_ref,
     },
+    [GGML_TYPE_Q1_0_ROCMFPG] = {
+        .type_name                = "q1_0_rocmfpg",
+        .blck_size                = QK_ROCMFPT,
+        .type_size                = sizeof(block_rocmfpg),
+        .is_quantized             = true,
+        .to_float                 = (ggml_to_float_t) rocmfpx_dequantize_row_fpg,
+        .from_float_ref           = (ggml_from_float_t) rocmfpx_quantize_row_fpg_ref,
+    },
     [GGML_TYPE_ROCMIQ2_XXS] = {
         .type_name                = "rocmiq2_xxs",
         .blck_size                = QK_ROCMIQ,
@@ -1562,6 +1570,8 @@ enum ggml_type ggml_ftype_to_ggml_type(enum ggml_ftype ftype) {
             wtype = GGML_TYPE_Q2_0_ROCMFPL; break;
         case GGML_FTYPE_MOSTLY_Q1_0_ROCMFPT:
             wtype = GGML_TYPE_Q1_0_ROCMFPT; break;
+        case GGML_FTYPE_MOSTLY_Q1_0_ROCMFPG:
+            wtype = GGML_TYPE_Q1_0_ROCMFPG; break;
         case GGML_FTYPE_MOSTLY_ROCMIQ2_XXS:
             wtype = GGML_TYPE_ROCMIQ2_XXS; break;
         case GGML_FTYPE_MOSTLY_ROCMIQ1_S:
@@ -8346,6 +8356,9 @@ size_t ggml_quantize_chunk(
             break;
         case GGML_TYPE_Q1_0_ROCMFPT:
             result = rocmfpx_quantize_fpt(src + start, (char *) dst + start_row * row_size, nrows, n_per_row, imatrix);
+            break;
+        case GGML_TYPE_Q1_0_ROCMFPG:
+            result = rocmfpx_quantize_fpg(src + start, (char *) dst + start_row * row_size, nrows, n_per_row, imatrix);
             break;
         case GGML_TYPE_ROCMIQ2_XXS:
             result = rocmfpx_quantize_rocmiq2(src + start, (char *) dst + start_row * row_size, nrows, n_per_row, imatrix);

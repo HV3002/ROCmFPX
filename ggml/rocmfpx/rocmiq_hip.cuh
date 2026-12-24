@@ -15,6 +15,16 @@ static __device__ __constant__ const uint32_t rocmfpx_rocmiq1_codebook_i32[64] =
     0x3fcd1f43, 0xf4075b4a, 0xd752194d, 0xf137bb57, 0xb500075e, 0x25e6c764, 0xefc31365, 0x1f181579,
 };
 
+// ROCmFP-G: gain of a 2-bit index, FP16 scale of 128 weights
+static __device__ __forceinline__ float rocmfpg_gain_cuda(const uint32_t i) {
+    return (i & 2u) ? ((i & 1u) ? 1.48f : 1.12f) : ((i & 1u) ? 0.86f : 0.62f);
+}
+
+static __device__ __forceinline__ float rocmfpg_scale_cuda(const block_rocmfpg * x, const int h) {
+    const ggml_half2 d = *(const ggml_half2 *) x->d;
+    return h == 0 ? __low2float(d) : __high2float(d);
+}
+
 // ROCmIQ sub scale of the 64 weights g: UE4M3 block scale * 2^(-k_g/2)
 static __device__ __forceinline__ float rocmfpx_rocmiq_sub_scale_cuda(const uint32_t sc, const int g) {
     const uint32_t k = (sc >> (8 + 2*g)) & 3u;

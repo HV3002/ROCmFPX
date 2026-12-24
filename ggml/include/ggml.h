@@ -446,7 +446,8 @@ extern "C" {
         GGML_TYPE_Q1_0_ROCMFPT      = 121, // ROCmFP-T: ternary codes, 256-weight blocks, UE4M3 scale per 64 (1.75 bpw)
         GGML_TYPE_ROCMIQ2_XXS       = 122, // ROCmIQ2_XXS: iq2xxs grid + shift bit, 16-bit scale word per 256 (2.0625 bpw)
         GGML_TYPE_ROCMIQ1_S         = 123, // ROCmIQ1_S: 64 x 4 int8 codebook, 16-bit scale word per 256 (1.5625 bpw)
-        GGML_TYPE_COUNT   = 124,
+        GGML_TYPE_Q1_0_ROCMFPG      = 124, // ROCmFP-G: ternary codes, 2-bit gain per 16, FP16 scale per 128 (1.875 bpw)
+        GGML_TYPE_COUNT   = 125,
     };
 
     // [TAG_GGML_PREC]
@@ -518,6 +519,7 @@ extern "C" {
         GGML_FTYPE_MOSTLY_Q1_0_ROCMFPT          = 121, // ROCmFP-T 1.75 bpw
         GGML_FTYPE_MOSTLY_ROCMIQ2_XXS           = 122, // ROCmIQ2_XXS 2.0625 bpw
         GGML_FTYPE_MOSTLY_ROCMIQ1_S             = 123, // ROCmIQ1_S 1.5625 bpw
+        GGML_FTYPE_MOSTLY_Q1_0_ROCMFPG          = 126, // ROCmFP-G 1.875 bpw
     };
 
     // available tensor operations:

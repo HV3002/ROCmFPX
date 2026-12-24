@@ -31,7 +31,7 @@ DEFAULT_TYPES = [
     'q8_0', 'q6_K', 'q5_K', 'q4_K', 'q4_0', 'iq4_xs', 'iq4_nl', 'mxfp4', 'q3_K', 'iq3_s', 'iq3_xxs',
     'q2_K', 'iq2_s', 'iq2_xs', 'iq2_xxs', 'iq1_m', 'iq1_s', 'tq2_0',
     'q8_0_rocmfpx', 'q6_0_rocmfpx', 'q4_0_rocmfp4', 'q4_0_rocmfp4_fast', 'q3_0_rocmfpx', 'q2_0_rocmfpx',
-    'q2_0_rocmfpl', 'q1_0_rocmfpt', 'rocmiq2_xxs', 'rocmiq1_s',
+    'q2_0_rocmfpl', 'q1_0_rocmfpt', 'q1_0_rocmfpg', 'rocmiq2_xxs', 'rocmiq1_s',
 ]
 
 # dense pairs mv:K:M:L (both K->M and M->K are timed) and MoE layers moe:H:F:E:L:G (E experts used,

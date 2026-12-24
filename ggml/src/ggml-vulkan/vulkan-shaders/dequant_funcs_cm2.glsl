@@ -1509,6 +1509,24 @@ float16_t dequantFuncROCMFPT(const in decodeBufROCMFPT bl, const in uint blockCo
 }
 #endif
 
+#if defined(DATA_A_ROCMFPG)
+layout(buffer_reference, std430, buffer_reference_align = 2) buffer decodeBufROCMFPG {
+   block_rocmfpg block;
+};
+
+float16_t dequantFuncROCMFPG(const in decodeBufROCMFPG bl, const in uint blockCoords[2], const in uint coordInBlock[2])
+{
+    const uint idx = coordInBlock[1];
+    const uint i = idx >> 4u;
+    const uint r = idx & 15u;
+    const uint q = r < 12u ? rocmfpg_code(uint(bl.block.qs[16u * (r >> 2u) + i]), r & 3u) :
+                   r < 15u ? rocmfpg_code5(uint(bl.block.qs[16u * (r - 12u) + i])) :
+                             rocmfpg_code(uint(bl.block.qh[i >> 2u]), i & 3u);
+    const uint gi = (uint(bl.block.g[idx >> 6u]) >> (2u * (i & 3u))) & 3u;
+    return float16_t((float(q) - 1.0) * rocmfpg_gain(gi) * float(bl.block.d[idx >> 7u]));
+}
+#endif
+
 #if defined(DATA_A_ROCMFPX_FP2)
 layout(buffer_reference, std430, buffer_reference_align = 1) buffer decodeBufROCMFPXFP2 {
    block_rocmfpx_fp2 block;
@@ -1731,6 +1749,8 @@ f16vec4 dequantFuncROCMFPXFP8_v(const in decodeBufROCMFPXFP8 bl, const in uint b
 #define dequantFuncA dequantFuncROCMFPL
 #elif defined(DATA_A_ROCMFPT)
 #define dequantFuncA dequantFuncROCMFPT
+#elif defined(DATA_A_ROCMFPG)
+#define dequantFuncA dequantFuncROCMFPG
 #elif defined(DATA_A_ROCMIQ2_XXS)
 #define dequantFuncA dequantFuncROCMIQ2_XXS
 #elif defined(DATA_A_ROCMIQ1_S)

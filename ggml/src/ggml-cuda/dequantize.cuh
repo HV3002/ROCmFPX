@@ -620,3 +620,20 @@ static __device__ __forceinline__ void dequantize_rocmiq1(const void * vx, const
     v.x = d * (float) (int8_t) (row & 0xFF);
     v.y = d * (float) (int8_t) ((row >> 8) & 0xFF);
 }
+
+// ROCmFP-G: ternary codes, 2-bit gain index per 16 weights, FP16 scale per 128 weights
+static __device__ __forceinline__ int rocmfpg_code_cuda(const block_rocmfpg * x, const int w) {
+    const int i = w / 16;
+    const int r = w % 16;
+    const uint32_t v = r < 15 ? x->qs[16*(r < 12 ? r / 4 : r - 12) + i] : x->qh[i / 4];
+    const int n = r < 12 ? r % 4 : (r < 15 ? 4 : i % 4);
+    const uint32_t m = n == 0 ? 1u : (n == 1 ? 3u : (n == 2 ? 9u : (n == 3 ? 27u : 81u)));
+    return (int) ((((v * m) & 255u) * 3u) >> 8) - 1;
+}
+
+static __device__ __forceinline__ void dequantize_rocmfpg(const void * vx, const int64_t ib, const int iqs, float2 & v) {
+    const block_rocmfpg * x = (const block_rocmfpg *) vx + ib;
+    const float a = rocmfpg_gain_cuda((x->g[iqs / 64] >> (2*((iqs / 16) % 4))) & 3u) * rocmfpg_scale_cuda(x, iqs / 128);
+    v.x = a * (float) rocmfpg_code_cuda(x, iqs);
+    v.y = a * (float) rocmfpg_code_cuda(x, iqs + 1);
+}

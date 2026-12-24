@@ -1961,6 +1961,22 @@ struct block_rocmfpt_packed32
     uint32_t e;
 };
 
+// ROCmFP-G: ternary codes, a 2-bit gain index per 16 weights, an FP16 scale per 128 weights (layout: rocmfpx.h)
+struct block_rocmfpg
+{
+    uint8_t qs[48];
+    uint8_t qh[4];
+    uint8_t g[4];
+    float16_t d[2];
+};
+
+struct block_rocmfpg_packed32
+{
+    uint32_t qs[13];
+    uint32_t g;
+    uint32_t d;
+};
+
 struct block_rocmfpl_packed32
 {
     uint32_t qs[16];
@@ -1981,6 +1997,14 @@ struct block_rocmfpl_packed32
 #define QUANT_AUXF 1
 #define A_TYPE block_rocmfpt
 #define A_TYPE_PACKED32 block_rocmfpt_packed32
+#endif
+
+#if defined(DATA_A_ROCMFPG)
+#define QUANT_K 256
+#define QUANT_R 1
+#define QUANT_AUXF 1
+#define A_TYPE block_rocmfpg
+#define A_TYPE_PACKED32 block_rocmfpg_packed32
 #endif
 
 
@@ -2329,11 +2353,6 @@ float ue4m3_to_fp32(uint8_t x) {
 }
 #endif
 
-#if defined(DATA_A_ROCMFPX_FAMILY)
-const int8_t kvalues_rocmfpx_fp2_const[4] = {
-    int8_t(-4), int8_t(-1), int8_t(1), int8_t(4)
-};
-
 #if defined(DATA_A_ROCMFPT)
 const uint rocmfpt_pow3[5] = { 1u, 3u, 9u, 27u, 81u };
 
@@ -2356,6 +2375,35 @@ void rocmfpt_pos(uint w, out uint slot, out uint n) {
     }
 }
 #endif
+
+#if defined(DATA_A_ROCMFPG)
+float rocmfpg_gain(const uint i) {
+    return (i & 2u) != 0u ? ((i & 1u) != 0u ? 1.48 : 1.12) : ((i & 1u) != 0u ? 0.86 : 0.62);
+}
+
+// trits 0..3 of a byte as codes 0..2 in the four bytes of the result
+uint rocmfpg_codes4(const uint v) {
+    const uint lo = (((v * 0x00090001u) & 0x00FF00FFu) * 3u >> 8) & 0x00030003u; // 3^0, 3^2
+    const uint hi = (((v * 0x001B0003u) & 0x00FF00FFu) * 3u >> 8) & 0x00030003u; // 3^1, 3^3
+    return lo | (hi << 8);
+}
+
+// trit 4 of a byte as code 0..2
+uint rocmfpg_code5(const uint v) {
+    return (((v * 81u) & 255u) * 3u) >> 8;
+}
+
+// trit n (0..3) of a byte as code 0..2
+uint rocmfpg_code(const uint v, const uint n) {
+    return (rocmfpg_codes4(v) >> (8u * n)) & 3u;
+}
+#endif
+
+#if defined(DATA_A_ROCMFPX_FAMILY)
+const int8_t kvalues_rocmfpx_fp2_const[4] = {
+    int8_t(-4), int8_t(-1), int8_t(1), int8_t(4)
+};
+
 
 const int8_t kvalues_rocmfpx_fp3_const[8] = {
     int8_t(0), int8_t(1), int8_t(2), int8_t(4),

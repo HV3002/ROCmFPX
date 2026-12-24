@@ -181,6 +181,7 @@ extern "C" {
         LLAMA_FTYPE_MOSTLY_ROCMIQ1_S             = 123, // ROCmIQ1_S 1.5625 bpw, 64 x 4 codebook, 16-bit scale word
         LLAMA_FTYPE_MOSTLY_ROCMIQ_STRIX_FAST     = 124, // MoE: ROCmIQ1_S gate/up + ROCmIQ2_XXS down experts, Q4_K dense, F16 router
         LLAMA_FTYPE_MOSTLY_ROCMIQ_STRIX          = 125, // MoE: same experts, Q5_K dense, Q6_K head, F16 router
+        LLAMA_FTYPE_MOSTLY_Q1_0_ROCMFPG          = 126, // ROCmFP-G 1.875 bpw, ternary codes, gain per 16, FP16 scale per 128
 
         LLAMA_FTYPE_GUESSED = 1024, // not specified in the model file
     };

@@ -5656,6 +5656,7 @@ static bool ggml_backend_cuda_device_supports_op(ggml_backend_dev_t dev, const g
                     case GGML_TYPE_Q2_0_ROCMFPX:
                     case GGML_TYPE_ROCMIQ2_XXS:
                     case GGML_TYPE_ROCMIQ1_S:
+                    case GGML_TYPE_Q1_0_ROCMFPG:
                     case GGML_TYPE_Q3_0_ROCMFPX:
                     case GGML_TYPE_Q6_0_ROCMFPX:
                     case GGML_TYPE_Q8_0_ROCMFPX:
@@ -5716,6 +5717,7 @@ static bool ggml_backend_cuda_device_supports_op(ggml_backend_dev_t dev, const g
                     case GGML_TYPE_Q2_0_ROCMFPX:
                     case GGML_TYPE_ROCMIQ2_XXS:
                     case GGML_TYPE_ROCMIQ1_S:
+                    case GGML_TYPE_Q1_0_ROCMFPG:
                     case GGML_TYPE_Q3_0_ROCMFPX:
                     case GGML_TYPE_Q6_0_ROCMFPX:
                     case GGML_TYPE_Q8_0_ROCMFPX:

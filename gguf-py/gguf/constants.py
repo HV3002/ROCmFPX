@@ -6881,6 +6881,7 @@ class GGMLQuantizationType(IntEnum):
     Q1_0_ROCMFPT      = 121
     ROCMIQ2_XXS       = 122
     ROCMIQ1_S         = 123
+    Q1_0_ROCMFPG      = 124
 
 
 class ExpertGatingFuncType(IntEnum):
@@ -6960,6 +6961,7 @@ class LlamaFileType(IntEnum):
     MOSTLY_ROCMIQ1_S     = 123  # except 1d tensors
     MOSTLY_ROCMIQ_STRIX_FAST = 124  # MoE Strix Halo speed pair
     MOSTLY_ROCMIQ_STRIX  = 125  # MoE Strix Halo quality pair
+    MOSTLY_Q1_0_ROCMFPG  = 126  # except 1d tensors
 
     GUESSED              = 1024  # not specified in the model file
 
@@ -7140,6 +7142,7 @@ GGML_QUANT_SIZES: dict[GGMLQuantizationType, tuple[int, int]] = {
     GGMLQuantizationType.Q1_0_ROCMFPT:      (256, 48 + 4 + 4),
     GGMLQuantizationType.ROCMIQ2_XXS:       (256, 2 + 64),
     GGMLQuantizationType.ROCMIQ1_S:         (256, 2 + 32 + 16),
+    GGMLQuantizationType.Q1_0_ROCMFPG:      (256, 48 + 4 + 4 + 4),
     GGMLQuantizationType.Q4_0_ROCMI4:       (32, 1 + 16),
 }
 

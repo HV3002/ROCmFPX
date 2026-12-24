@@ -121,6 +121,27 @@ vec4 rocmfpt_mm_vec4(uint ib, uint idx) {
 }
 #endif
 
+#if defined(DATA_A_ROCMFPG)
+uint rocmfpg_mm_byte(uint ib, uint b) {
+    return (data_a_packed32[ib].qs[b >> 2u] >> (8u * (b & 3u))) & 255u;
+}
+
+vec4 rocmfpg_mm_vec4(uint ib, uint idx) {
+    const uint i = idx >> 4u;
+    const uint k = (idx >> 2u) & 3u;
+    uint q;
+    if (k < 3u) {
+        q = rocmfpg_codes4(rocmfpg_mm_byte(ib, 16u * k + i));
+    } else {
+        q = rocmfpg_code5(rocmfpg_mm_byte(ib, i)) | (rocmfpg_code5(rocmfpg_mm_byte(ib, 16u + i)) << 8) |
+            (rocmfpg_code5(rocmfpg_mm_byte(ib, 32u + i)) << 16) | (rocmfpg_code(rocmfpg_mm_byte(ib, 48u + (i >> 2u)), i & 3u) << 24);
+    }
+    const vec2 d = unpackHalf2x16(data_a_packed32[ib].d);
+    return (vec4(float(q & 3u), float((q >> 8) & 3u), float((q >> 16) & 3u), float(q >> 24)) - 1.0) *
+           (rocmfpg_gain((data_a_packed32[ib].g >> (2u * i)) & 3u) * (i < 8u ? d.x : d.y));
+}
+#endif
+
 #if defined(DATA_A_ROCMFPX_FP3)
 int32_t rocmfpx_mm_fp3_pack4_window(uint ib, uint idx) {
     const uint bit_pos = idx * 3u;
@@ -507,7 +528,7 @@ void load_a_to_shmem(const uint pos_a, const uint row, const uint col, const uin
     store_a(col, k_pair + 1, FLOAT_TYPEV2(lo.zw));
     store_a(col, k_pair + 2, FLOAT_TYPEV2(hi.xy));
     store_a(col, k_pair + 3, FLOAT_TYPEV2(hi.zw));
-#elif defined(DATA_A_ROCMFPL) || defined(DATA_A_ROCMFPT) || defined(DATA_A_ROCMIQ1_S)
+#elif defined(DATA_A_ROCMFPL) || defined(DATA_A_ROCMFPT) || defined(DATA_A_ROCMFPG) || defined(DATA_A_ROCMIQ1_S)
     const uint idx = pos_a + col * p.stride_a / LOAD_VEC_A + row;
     const uint k_pair = row * LOAD_VEC_A / 2;
 
@@ -518,6 +539,8 @@ void load_a_to_shmem(const uint pos_a, const uint row, const uint col, const uin
     const vec4 v = rocmfpl_mm_vec4(ib, iqs);
 #elif defined(DATA_A_ROCMIQ1_S)
     const vec4 v = rocmiq1_mm_vec4(ib, iqs);
+#elif defined(DATA_A_ROCMFPG)
+    const vec4 v = rocmfpg_mm_vec4(ib, iqs);
 #else
     const vec4 v = rocmfpt_mm_vec4(ib, iqs);
 #endif

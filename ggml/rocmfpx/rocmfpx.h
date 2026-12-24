@@ -86,6 +86,19 @@ typedef struct {
     uint8_t e[QK_ROCMFPT/QG_ROCMFPX];
 } block_rocmfpt;
 
+// ROCmFP-G, 1.875 bpw: ternary codes, a 2-bit gain index per 16 weights and an FP16 scale per 128 weights.
+// Group i (weights 16i .. 16i+15) owns the bytes qs[i], qs[16+i], qs[32+i]: byte k holds its weights 4k .. 4k+3 and
+// 12+k; weight 15 is trit i%4 of qh[i/4]. Bytes are packed as in TQ1_0 (first trit = most significant).
+// value = code * rocmfpg_gain[(g[j/64] >> 2*(j/16%4)) & 3] * d[j/128]
+typedef struct {
+    uint8_t  qs[48];
+    uint8_t  qh[4];
+    uint8_t  g[4];
+    uint16_t d[2];
+} block_rocmfpg;
+
+#define ROCMFPG_GAINS { 0.62f, 0.86f, 1.12f, 1.48f }
+
 // ROCmIQ family: 256 weights per block and one 16-bit scale word: bits 0-7 = UE4M3 index d, bits 8+2g..9+2g =
 // sub exponent k_g of the 64 weights g (sub scale = d * 2^(-k_g/2)).
 #define QK_ROCMIQ 256
@@ -122,6 +135,7 @@ static_assert(sizeof(block_rocmfp8) == QS_ROCMFP8 + sizeof(uint8_t), "wrong rocm
 static_assert(sizeof(block_rocmi4) == QS_ROCMI4 + sizeof(uint8_t), "wrong rocmi4 block size/padding");
 static_assert(sizeof(block_rocmfpl) == 68, "wrong rocmfpl block size/padding");
 static_assert(sizeof(block_rocmfpt) == 56, "wrong rocmfpt block size/padding");
+static_assert(sizeof(block_rocmfpg) == 60, "wrong rocmfpg block size/padding");
 #else
 _Static_assert(sizeof(block_rocmfp2) == QS_ROCMFP2 + 2*sizeof(uint8_t), "wrong rocmfp2 block size/padding");
 _Static_assert(sizeof(block_rocmfp3) == QS_ROCMFP3 + 2*sizeof(uint8_t), "wrong rocmfp3 block size/padding");
@@ -130,6 +144,7 @@ _Static_assert(sizeof(block_rocmfp8) == QS_ROCMFP8 + sizeof(uint8_t), "wrong roc
 _Static_assert(sizeof(block_rocmi4) == QS_ROCMI4 + sizeof(uint8_t), "wrong rocmi4 block size/padding");
 _Static_assert(sizeof(block_rocmfpl) == 68, "wrong rocmfpl block size/padding");
 _Static_assert(sizeof(block_rocmfpt) == 56, "wrong rocmfpt block size/padding");
+_Static_assert(sizeof(block_rocmfpg) == 60, "wrong rocmfpg block size/padding");
 #endif
 
 GGML_API float  rocmfpx_ue4m3_to_fp32(uint8_t e);
@@ -182,6 +197,11 @@ GGML_API void   rocmfpx_dequantize_row_fpt(const block_rocmfpt * GGML_RESTRICT x
 GGML_API void   rocmfpx_quantize_row_fpt(const float * GGML_RESTRICT x, void * GGML_RESTRICT y, int64_t k);
 GGML_API size_t rocmfpx_quantize_fpt(const float * GGML_RESTRICT src, void * GGML_RESTRICT dst, int64_t nrows, int64_t n_per_row, const float * imatrix);
 GGML_API bool   rocmfpx_validate_row_data_fpt(const void * data, size_t nbytes);
+GGML_API void   rocmfpx_quantize_row_fpg_ref(const float * GGML_RESTRICT x, block_rocmfpg * GGML_RESTRICT y, int64_t k);
+GGML_API void   rocmfpx_dequantize_row_fpg(const block_rocmfpg * GGML_RESTRICT x, float * GGML_RESTRICT y, int64_t k);
+GGML_API void   rocmfpx_quantize_row_fpg(const float * GGML_RESTRICT x, void * GGML_RESTRICT y, int64_t k);
+GGML_API size_t rocmfpx_quantize_fpg(const float * GGML_RESTRICT src, void * GGML_RESTRICT dst, int64_t nrows, int64_t n_per_row, const float * imatrix);
+GGML_API bool   rocmfpx_validate_row_data_fpg(const void * data, size_t nbytes);
 
 // ROCmIQ: decode one block to int8 codes plus the four float sub scales (dot = sum_g sc[g] * sum_j q[64g+j] y[64g+j])
 GGML_API void   rocmfpx_rocmiq2_unpack(const block_rocmiq2 * GGML_RESTRICT x, int8_t * GGML_RESTRICT q, float * GGML_RESTRICT sc);

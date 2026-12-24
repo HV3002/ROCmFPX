@@ -621,6 +621,59 @@ static void ggml_vec_dot_rocmfpt_f32(int n, float * GGML_RESTRICT s, size_t bs, 
     *s = sumf;
 }
 
+static inline void ggml_rocmfpg_unpack(const block_rocmfpg * GGML_RESTRICT x, int8_t * GGML_RESTRICT q) {
+    static const uint8_t pow3[5] = { 1, 3, 9, 27, 81 };
+    for (int i = 0; i < 16; ++i) {
+        int8_t * qi = q + 16*i;
+        for (int k = 0; k < 3; ++k) {
+            const uint8_t v = x->qs[16*k + i];
+            for (int n = 0; n < 5; ++n) {
+                qi[n < 4 ? 4*k + n : 12 + k] = (int8_t) ((((uint16_t) (uint8_t) (v * pow3[n]) * 3) >> 8) - 1);
+            }
+        }
+        qi[15] = (int8_t) ((((uint16_t) (uint8_t) (x->qh[i/4] * pow3[i%4]) * 3) >> 8) - 1);
+    }
+}
+
+static void ggml_vec_dot_rocmfpg_f32(int n, float * GGML_RESTRICT s, size_t bs, const void * GGML_RESTRICT vx, size_t bx, const void * GGML_RESTRICT vy, size_t by, int nrc) {
+    static const float gain[4] = ROCMFPG_GAINS;
+    GGML_UNUSED(bs);
+    GGML_UNUSED(bx);
+    GGML_UNUSED(by);
+    assert(nrc == 1);
+    GGML_UNUSED(nrc);
+    assert(n % QK_ROCMFPT == 0);
+
+    const block_rocmfpg * GGML_RESTRICT x = (const block_rocmfpg *) vx;
+    const float         * GGML_RESTRICT y = (const float *) vy;
+    int8_t q[QK_ROCMFPT];
+    float sumf = 0.0f;
+    for (int ib = 0; ib < n / QK_ROCMFPT; ++ib, y += QK_ROCMFPT) {
+        ggml_rocmfpg_unpack(&x[ib], q);
+        for (int h = 0; h < 2; ++h) {
+            const float d = GGML_CPU_FP16_TO_FP32(x[ib].d[h]);
+#if defined(__AVX2__) && defined(__FMA__)
+            __m256 acc = _mm256_setzero_ps();
+            for (int g = 8*h; g < 8*h + 8; ++g) {
+                acc = _mm256_fmadd_ps(ggml_rocmfpx_dot16_s8_f32(q + 16*g, y + 16*g), _mm256_set1_ps(gain[(x[ib].g[g/4] >> (2*(g%4))) & 3]), acc);
+            }
+            sumf += d * ggml_rocmfpx_hsum_f32_8(acc);
+#else
+            float sh = 0.0f;
+            for (int g = 8*h; g < 8*h + 8; ++g) {
+                float sg = 0.0f;
+                for (int j = 16*g; j < 16*g + 16; ++j) {
+                    sg += (float) q[j] * y[j];
+                }
+                sh += sg * gain[(x[ib].g[g/4] >> (2*(g%4))) & 3];
+            }
+            sumf += d * sh;
+#endif
+        }
+    }
+    *s = sumf;
+}
+
 // ROCmIQ2_XXS / ROCmIQ1_S: the block is decoded to int8 codes plus four float sub scales (one per 64 weights)
 
 static inline float ggml_rocmiq_dot256_f32(const int8_t * GGML_RESTRICT q, const float * GGML_RESTRICT sc, const float * GGML_RESTRICT y) {
@@ -856,6 +909,12 @@ static const struct ggml_type_traits_cpu type_traits_cpu[GGML_TYPE_COUNT] = {
     [GGML_TYPE_Q1_0_ROCMFPT] = {
         .from_float               = rocmfpx_quantize_row_fpt,
         .vec_dot                  = ggml_vec_dot_rocmfpt_f32,
+        .vec_dot_type             = GGML_TYPE_F32,
+        .nrows                    = 1,
+    },
+    [GGML_TYPE_Q1_0_ROCMFPG] = {
+        .from_float               = rocmfpx_quantize_row_fpg,
+        .vec_dot                  = ggml_vec_dot_rocmfpg_f32,
         .vec_dot_type             = GGML_TYPE_F32,
         .nrows                    = 1,
     },
@@ -1804,6 +1863,60 @@ void ggml_set_f32_nd(const struct ggml_tensor * tensor, int i0, int i1, int i2, 
 
 // ggml_compute_forward_mul_mat
 
+// ROCmFP-G with many src1 columns: decode a tile of 16 rows x 1024 weights once and use it for all columns.
+// src1 must be F32 rows of size row_size, src0 must be 2D.
+#define ROCMFPG_TILE_ROWS 16
+#define ROCMFPG_TILE_COLS 1024
+#define ROCMFPG_MIN_BATCH 8
+
+static bool ggml_rocmfpg_use_tiles(const struct ggml_compute_params * params, const struct ggml_tensor * src0, const struct ggml_tensor * src1) {
+    return src0->type == GGML_TYPE_Q1_0_ROCMFPG && !params->use_ref &&
+        src0->ne[2] == 1 && src0->ne[3] == 1 &&
+        src1->ne[1]*src1->ne[2]*src1->ne[3] >= ROCMFPG_MIN_BATCH &&
+        (src1->type != GGML_TYPE_F32 || ggml_is_contiguous(src1));
+}
+
+static void ggml_rocmfpg_mul_mat_tiles(
+    const struct ggml_compute_params * params,
+    struct ggml_tensor * dst,
+    const int64_t ir0_start,
+    const int64_t ir0_end,
+    const int64_t ir1_start,
+    const int64_t ir1_end) {
+    const struct ggml_tensor * src0 = dst->src[0];
+    const struct ggml_tensor * src1 = dst->src[1];
+
+    const ggml_to_float_t to_float = ggml_get_type_traits(src0->type)->to_float;
+    const char * wdata    = src1->type == GGML_TYPE_F32 ? (const char *) src1->data : (const char *) params->wdata;
+    const int64_t n       = src0->ne[0];
+    const size_t row_size = ggml_row_size(GGML_TYPE_F32, n);
+
+    float tile[ROCMFPG_TILE_ROWS][ROCMFPG_TILE_COLS];
+
+    for (int64_t r0 = ir0_start; r0 < ir0_end; r0 += ROCMFPG_TILE_ROWS) {
+        const int64_t nr = MIN(ROCMFPG_TILE_ROWS, ir0_end - r0);
+        for (int64_t c0 = 0; c0 < n; c0 += ROCMFPG_TILE_COLS) {
+            const int64_t nc = MIN(ROCMFPG_TILE_COLS, n - c0);
+            for (int64_t r = 0; r < nr; ++r) {
+                to_float((const char *) src0->data + (r0 + r)*src0->nb[1] + ggml_row_size(src0->type, c0), tile[r], nc);
+            }
+            for (int64_t ir1 = ir1_start; ir1 < ir1_end; ++ir1) {
+                const int64_t i3 = ir1 / (dst->ne[2]*dst->ne[1]);
+                const int64_t i2 = (ir1 / dst->ne[1]) % dst->ne[2];
+                const int64_t i1 = ir1 % dst->ne[1];
+
+                const float * y = (const float *) (wdata + ir1*row_size) + c0;
+                float       * d = (float *) ((char *) dst->data + i1*dst->nb[1] + i2*dst->nb[2] + i3*dst->nb[3]) + r0;
+                for (int64_t r = 0; r < nr; ++r) {
+                    float v;
+                    ggml_vec_dot_f32(nc, &v, 0, tile[r], 0, y, 0, 1);
+                    d[r] = c0 == 0 ? v : d[r] + v;
+                }
+            }
+        }
+    }
+}
+
 static void ggml_compute_forward_mul_mat_one_chunk(
     const struct ggml_compute_params * params,
     struct ggml_tensor * dst,
@@ -2078,6 +2191,13 @@ UseGgmlGemm2:;
         nchunk1 = nr0 > nr1 ? 1 : nth; // parallelize by src1 rows
     }
 
+    // decode every row only once: split by src0 rows, never by src1 columns
+    const bool rocmfpg_tiles = ggml_rocmfpg_use_tiles(params, src0, src1);
+    if (rocmfpg_tiles) {
+        nchunk0 = MAX(1, MIN(nr0 / ROCMFPG_TILE_ROWS, (int64_t) nth * 4));
+        nchunk1 = 1;
+    }
+
     // The number of elements in each chunk
     const int64_t dr0 = (nr0 + nchunk0 - 1) / nchunk0;
     const int64_t dr1 = (nr1 + nchunk1 - 1) / nchunk1;
@@ -2103,7 +2223,11 @@ UseGgmlGemm2:;
         if ((nr0 % 2 != 0) || (ne11 % 2 != 0) || ((ir0_end - ir0_start) % 2 != 0) || ((ir1_end - ir1_start) % 2 != 0)) {
             num_rows_per_vec_dot = 1;
         }
-        ggml_compute_forward_mul_mat_one_chunk(params, dst, src0->type, num_rows_per_vec_dot, ir0_start, ir0_end, ir1_start, ir1_end);
+        if (rocmfpg_tiles) {
+            ggml_rocmfpg_mul_mat_tiles(params, dst, ir0_start, ir0_end, ir1_start, ir1_end);
+        } else {
+            ggml_compute_forward_mul_mat_one_chunk(params, dst, src0->type, num_rows_per_vec_dot, ir0_start, ir0_end, ir1_start, ir1_end);
+        }
 
         if (nth >= nchunk0 * nchunk1) {
             break;
