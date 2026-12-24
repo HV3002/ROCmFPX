@@ -727,7 +727,7 @@ class ModelBase:
         if transform.get("name") != "normalized-signed-sylvester-walsh-hadamard":
             raise ValueError(f"Unsupported Hadamard transform: {transform.get('name')!r}")
         sign_mode = transform.get("sign_mode")
-        if sign_mode not in ("identity", "explicit"):
+        if sign_mode not in ("identity", "explicit", "per-weight"):
             raise ValueError(f"Unsupported Hadamard sign mode: {sign_mode!r}")
         sign_widths: list[int] = []
         sign_values: list[int] = []
@@ -759,6 +759,7 @@ class ModelBase:
             gguf.MODEL_ARCH.QWEN35,
             gguf.MODEL_ARCH.QWEN35MOE,
             gguf.MODEL_ARCH.QWEN3NEXT,
+            gguf.MODEL_ARCH.MUSE_GLIMMER,
         }
         if self.model_arch not in _HADAMARD_ARCHS:
             raise ValueError(
@@ -775,6 +776,9 @@ class ModelBase:
             r"|ssm_out"
             r")\.weight"
         )
+        # per-weight: hadamard_diag.npz holds one float32 diagonal per folded tensor, keyed by its source name
+        diag_file = np.load(self.dir_model / "hadamard_diag.npz") if sign_mode == "per-weight" else None
+        diag_values: list[np.ndarray] = []
         weight_names: list[str] = []
         inverse_weight_names: list[str] = []
         for record in tensor_records:
@@ -804,6 +808,16 @@ class ModelBase:
                         "verified Hadamard-aware matmul path"
                     )
                 weight_names.append(mapped)
+                if diag_file is not None:
+                    if record["name"] not in diag_file:
+                        raise ValueError(f"hadamard_diag.npz has no diagonal for {record['name']!r}")
+                    diag = np.asarray(diag_file[record["name"]], dtype=np.float32)
+                    if diag.ndim != 1 or diag.size % block_size or not np.isfinite(diag).all() or (diag == 0).any():
+                        raise ValueError(f"invalid Hadamard diagonal for {record['name']!r}")
+                    diag_values.append(diag)
+
+        if diag_file is not None and (inverse_weight_names or self._fusable_qkv_weight_layers):
+            raise ValueError("per-weight Hadamard diagonals do not support inverse weights or --fuse-qkv")
 
         # --fuse-qkv writes one attn_qkv per layer, so Q, K and V must all be folded and get one name
         for bid in sorted(self._fusable_qkv_weight_layers):
@@ -845,6 +859,8 @@ class ModelBase:
         if sign_mode == "explicit":
             self.gguf_writer.add_prism_hadamard_sign_widths(sign_widths)
             self.gguf_writer.add_prism_hadamard_sign_values(sign_values)
+        if diag_values:
+            self.gguf_writer.add_prism_hadamard_diag_values(np.concatenate(diag_values).tolist())
         if inverse_weight_names:
             self.gguf_writer.add_prism_hadamard_inverse_weight_names(inverse_weight_names)
         if getattr(self, "_hadamard_gdn_v_grouped", False):

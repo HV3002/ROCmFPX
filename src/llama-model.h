@@ -760,7 +760,7 @@ struct llama_prec_policy {
 // transform of a folded weight, applied to the matmul input: optional sign flip, then the normalized block Hadamard rotation
 struct llama_hadamard_transform {
     ggml_tensor * rot;
-    ggml_tensor * signs; // nullptr for identity sign mode
+    ggml_tensor * signs; // nullptr for identity sign mode, any nonzero values for the per-weight mode
 
     // if perm_rep > 1, permute the input from tiled head order [hd, nk, rep] to grouped order [hd, rep, nk] before signs and rotation
     int64_t perm_hd  = 0;
@@ -787,6 +787,7 @@ struct llama_hadamard {
     std::unordered_map<std::string, uint32_t> inverse_blocks;
 
     std::map<uint32_t, std::vector<int32_t>> sign_data;
+    std::unordered_map<std::string, std::vector<float>> diag_data; // per-weight diagonals (sign_mode per-weight)
 
     bool gdn_v_grouped = false;
     bool tied_output = false;

@@ -83,6 +83,15 @@ static void llama_verify_hadamard_graph(
         const bool transformed = src && src->op == GGML_OP_MUL_MAT &&
             ((const int32_t *) src->op_params)[1] == GGML_HINT_SRC0_IS_HADAMARD &&
             src->src[0] == it->second.rot;
+        // a transform with the signs of another weight gives wrong results without an error
+        const ggml_tensor * scaled = transformed ? unwrap(src->src[1]) : nullptr;
+        while (scaled && scaled->op == GGML_OP_CONT) {
+            scaled = unwrap(scaled->src[0]);
+        }
+        if (scaled && it->second.signs && (scaled->op != GGML_OP_MUL || scaled->src[1] != it->second.signs)) {
+            throw std::runtime_error(format(
+                "Hadamard-folded weight '%s' gets an input with the signs of another weight", node->src[0]->name));
+        }
         if (!transformed) {
             throw std::runtime_error(format(
                 "Hadamard-folded weight '%s' is consumed without its activation transform; "

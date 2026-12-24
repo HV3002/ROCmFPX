@@ -1765,6 +1765,9 @@ class GGUFWriter:
     def add_prism_hadamard_sign_values(self, values: Sequence[int]) -> None:
         self.add_array(Keys.PrismHadamard.SIGN_VALUES, values)
 
+    def add_prism_hadamard_diag_values(self, values: Sequence[float]) -> None:
+        self.add_array(Keys.PrismHadamard.DIAG_VALUES, values)
+
     def add_prism_hadamard_weight_names(self, names: Sequence[str]) -> None:
         self.add_array(Keys.PrismHadamard.WEIGHT_NAMES, names)
 

@@ -34,6 +34,7 @@
 #include <cmath>
 #include <functional>
 #include <map>
+#include <tuple>
 #include <numeric>
 #include <regex>
 #include <sstream>
@@ -2171,7 +2172,7 @@ void llama_model_base::load_hparams_hadamard(llama_model_loader & ml) {
         if (axis != "input-last-dimension") {
             throw std::runtime_error(format("unsupported prism.hadamard.axis: %s", axis.c_str()));
         }
-        if (sign_mode != "identity" && sign_mode != "explicit") {
+        if (sign_mode != "identity" && sign_mode != "explicit" && sign_mode != "per-weight") {
             throw std::runtime_error(format("unsupported prism.hadamard.sign_mode: %s", sign_mode.c_str()));
         }
         if (weight_names.empty()) {
@@ -2219,6 +2220,7 @@ void llama_model_base::load_hparams_hadamard(llama_model_loader & ml) {
             case LLM_ARCH_QWEN35:
             case LLM_ARCH_QWEN35MOE:
             case LLM_ARCH_QWEN3NEXT:
+            case LLM_ARCH_MUSE_GLIMMER:
                 break;
             default:
                 throw std::runtime_error(format(
@@ -2269,9 +2271,40 @@ void llama_model_base::load_hparams_hadamard(llama_model_loader & ml) {
             }
         }
 
+        // per-weight mode: one diagonal of nonzero floats per folded weight, in weight_names order
+        if (sign_mode == "per-weight") {
+            std::vector<float> diag;
+            ml.get_arr(LLM_KV_PRISM_HADAMARD_DIAG_VALUES, diag);
+            size_t off = 0;
+            for (const auto & weight_name : weight_names) {
+                const ggml_tensor * meta = ml.get_tensor_meta(weight_name.c_str());
+                if (!meta) {
+                    throw std::runtime_error(format("prism.hadamard weight not found: %s", weight_name.c_str()));
+                }
+                const size_t n = meta->ne[0];
+                if (off + n > diag.size()) {
+                    throw std::runtime_error("prism.hadamard.diag_values length mismatch");
+                }
+                auto & vec = hdmd.diag_data[weight_name];
+                vec.assign(diag.begin() + off, diag.begin() + off + n);
+                for (const float v : vec) {
+                    if (!std::isfinite(v) || v == 0.0f) {
+                        throw std::runtime_error(format("invalid prism.hadamard diagonal for %s", weight_name.c_str()));
+                    }
+                }
+                off += n;
+            }
+            if (off != diag.size()) {
+                throw std::runtime_error("prism.hadamard.diag_values length mismatch");
+            }
+        }
+
         // tables read by row lookup store latent rows: the inverse transform goes on the lookup result
         std::vector<std::string> inverse_names;
         ml.get_arr(LLM_KV_PRISM_HADAMARD_INVERSE_WEIGHT_NAMES, inverse_names, false);
+        if (sign_mode == "per-weight" && !inverse_names.empty()) {
+            throw std::runtime_error("prism.hadamard.sign_mode per-weight does not support inverse weights");
+        }
         for (const auto & name : inverse_names) {
             // the graph applies the inverse only after the token-embedding lookup, other latent tables stay rotated
             if (name != "token_embd.weight") {
@@ -2312,7 +2345,7 @@ void llama_model_base::load_tensors_hadamard() {
     };
 
     std::vector<hadamard_rotation> rotations;
-    std::map<std::pair<uint32_t, ggml_backend_buffer_type_t>, ggml_tensor *> sign_tensors;
+    std::map<std::tuple<uint32_t, ggml_backend_buffer_type_t, std::string>, ggml_tensor *> sign_tensors; // the name is empty for shared signs
 
     const std::pair<const std::unordered_map<std::string, uint32_t> *, llama_hadamard_rotations *> groups[] = {
         { &hdmd.weight_blocks,  &hdmd.rot },
@@ -2406,14 +2439,16 @@ void llama_model_base::load_tensors_hadamard() {
             }
 
             ggml_tensor * sign_tensor = nullptr;
-            if (!hdmd.sign_data.empty()) {
+            if (!hdmd.sign_data.empty() || !hdmd.diag_data.empty()) {
                 const uint32_t width = (uint32_t) weight->ne[0];
+                const auto dd = hdmd.diag_data.find(weight_name);
+                const bool per_weight = dd != hdmd.diag_data.end();
                 const auto sd = hdmd.sign_data.find(width);
-                if (sd == hdmd.sign_data.end()) {
+                if (!per_weight && sd == hdmd.sign_data.end()) {
                     throw std::runtime_error(format(
                         "prism.hadamard has no sign vector for width %u (%s)", width, weight_name.c_str()));
                 }
-                const auto key = std::make_pair(width, buft);
+                const auto key = std::make_tuple(width, buft, per_weight ? weight_name : std::string());
                 auto st = sign_tensors.find(key);
                 if (st == sign_tensors.end()) {
                     ggml_init_params params = {
@@ -2428,7 +2463,11 @@ void llama_model_base::load_tensors_hadamard() {
 
                     ggml_tensor * signs = ggml_new_tensor_1d(ctx.get(), GGML_TYPE_F32, width);
                     char sign_name[GGML_MAX_NAME];
-                    snprintf(sign_name, sizeof(sign_name), "prism.hadamard.signs.%u", width);
+                    if (per_weight) {
+                        snprintf(sign_name, sizeof(sign_name), "hdmd.%s", weight_name.c_str());
+                    } else {
+                        snprintf(sign_name, sizeof(sign_name), "prism.hadamard.signs.%u", width);
+                    }
                     ggml_set_name(signs, sign_name);
 
                     ggml_backend_buffer_ptr buffer { ggml_backend_alloc_ctx_tensors_from_buft(ctx.get(), buft) };
@@ -2439,7 +2478,7 @@ void llama_model_base::load_tensors_hadamard() {
 
                     std::vector<float> data(width);
                     for (uint32_t i = 0; i < width; ++i) {
-                        data[i] = (float) sd->second[i];
+                        data[i] = per_weight ? dd->second[i] : (float) sd->second[i];
                     }
                     ggml_backend_tensor_set(signs, data.data(), 0, data.size() * sizeof(float));
 

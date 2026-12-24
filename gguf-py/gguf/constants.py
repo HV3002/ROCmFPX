@@ -544,6 +544,7 @@ class Keys:
         SIGN_MODE            = "prism.hadamard.sign_mode"
         SIGN_WIDTHS          = "prism.hadamard.sign_widths"
         SIGN_VALUES          = "prism.hadamard.sign_values"
+        DIAG_VALUES          = "prism.hadamard.diag_values"
         WEIGHT_NAMES         = "prism.hadamard.weight_names"
         INVERSE_WEIGHT_NAMES = "prism.hadamard.inverse_weight_names"
         GDN_V_GROUPED        = "prism.hadamard.gdn_v_grouped"
