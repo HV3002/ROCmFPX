@@ -11410,6 +11410,14 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
     test_cases.emplace_back(new test_mul_mat_id_w4a8(GGML_TYPE_MXFP4, GGML_TYPE_F32, 8, 2, false, 32, 32, 256));
     test_cases.emplace_back(new test_mul_mat_id_w4a4(GGML_TYPE_MXFP4, GGML_TYPE_F32, 8, 2, false, 32, 32, 256));
 
+    // a few columns for each of several matrices (grouped projections of a small batch)
+    for (ggml_type t : { GGML_TYPE_Q4_K, GGML_TYPE_Q5_K, GGML_TYPE_Q8_0, GGML_TYPE_ROCMIQ2_XXS, GGML_TYPE_ROCMIQ1_S, GGML_TYPE_IQ3_XXS }) {
+        for (int n : { 2, 3, 4, 7, 8 }) {
+            test_cases.emplace_back(new test_mul_mat(t, GGML_TYPE_F32, 1024, n, 4096, { 8, 1 }, { 1, 1 }));
+            test_cases.emplace_back(new test_mul_mat(t, GGML_TYPE_F32,   67, n,  512, { 3, 1 }, { 1, 1 }));
+        }
+    }
+
 #if 0
     // > 4GB A matrix. Too slow to be enabled by default.
     test_cases.emplace_back(new test_mul_mat(GGML_TYPE_F16, GGML_TYPE_F16,  900000,  3, 2592, {1, 1}, {1, 1}));

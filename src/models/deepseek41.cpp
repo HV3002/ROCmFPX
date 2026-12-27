@@ -22,6 +22,12 @@ static bool dsv41_env_on(const char * name) {
     return !v || atoi(v) != 0;
 }
 
+// faster paths for batches of a few tokens (speculative decoding); LLAMA_DSV41_FEW_TOKENS=0 turns them off
+static bool dsv41_few_tokens() {
+    static const bool on = dsv41_env_on("LLAMA_DSV41_FEW_TOKENS");
+    return on;
+}
+
 void llama_model_deepseek41::load_arch_hparams(llama_model_loader & ml) {
     llama_model_deepseek4::load_arch_hparams(ml);
 
@@ -555,7 +561,8 @@ ggml_tensor * llama_model_deepseek41::graph::build_attention41(
             // indexer has no such intermediate and runs as one chunk
             const int64_t n_tok = nt/n_stream;
             GGML_ASSERT(ci.kq_mask->ne[1] == n_tok);
-            const int64_t chunk = fused_idx ? n_tok :
+            // a few tokens: one indexer per token, its single-query kernel beats the general one
+            const int64_t chunk = fused_idx ? (dsv41_few_tokens() && n_stream == 1 && n_tok <= 4 ? 1 : n_tok) :
                 std::max({ (n_tok + 63)/64, (INT64_C(1) << 26)/(n_idx_head*n_comp*n_stream), INT64_C(1) });
 
             const int32_t cand_src = hparams.dsv41_cand_src;
@@ -576,7 +583,13 @@ ggml_tensor * llama_model_deepseek41::graph::build_attention41(
                 };
                 ggml_tensor * score = nullptr;
                 if (fused_idx) {
-                    score = ggml_lightning_indexer(ctx0, iq, ik, iw, ci.kq_mask);
+                    if (nc == n_tok) {
+                        score = ggml_lightning_indexer(ctx0, iq, ik, iw, ci.kq_mask);
+                    } else {
+                        score = ggml_lightning_indexer(ctx0,
+                                ggml_view_4d(ctx0, iq, iq->ne[0], iq->ne[1], nc, n_stream, iq->nb[1], iq->nb[2], iq->nb[3], t0*iq->nb[2]),
+                                ik, rows(iw), rows(ci.kq_mask));
+                    }
                     res->add_fused_node({LLM_FUSED_OP_LIGHTNING_INDEXER, score, il});
                 } else {
                     ggml_tensor * iqc = ggml_view_4d(ctx0, iq, iq->ne[0], iq->ne[1], nc, n_stream, iq->nb[1], iq->nb[2], iq->nb[3], t0*iq->nb[2]);
@@ -658,7 +671,14 @@ ggml_tensor * llama_model_deepseek41::graph::build_attention41(
 
         // few queries per stream: gather each query's top-k rows and attend over [window | selected], one FA stream
         // per query, instead of a full n_comp mask per layer. same keys and mask as dense, different key order
-        const bool gather = sparse && cparams.flash_attn && raw_mask->type == GGML_TYPE_F16 && ci.kq_mask->type == GGML_TYPE_F16 &&
+        // up to 8 queries: gather only the visible window cells (below) instead of copying the whole
+        // window buffer per query
+        const int64_t n_kv_few = GGML_PAD(std::min<int64_t>(n_raw, hparams.n_swa) + k_sel, 256);
+        const bool few_win = dsv41_few_tokens() && nt <= 8 && n_stream == 1 && prefill_gather_of[il] && !ggml_is_quantized(raw_k->type) &&
+                raw_mask->ne[0] == n_raw && raw_mask->ne[1] == nt && ci.kq_mask->ne[1] == nt &&
+                n_kv_few - k_sel <= n_raw && n_kv_few < n_raw + k_sel;
+
+        const bool gather = !few_win && sparse && cparams.flash_attn && raw_mask->type == GGML_TYPE_F16 && ci.kq_mask->type == GGML_TYPE_F16 &&
                 ((n_stream == 1 && nt <= 32) || nt == n_stream);
 
         // longer single-stream ubatches on devices without sparse FA: the same gather in query chunks, with each
@@ -693,8 +713,9 @@ ggml_tensor * llama_model_deepseek41::graph::build_attention41(
             }
 
             if (n_stream == 1 && nt > 1) {
-                if (ggml_is_quantized(raw_k->type)) {
-                    // no REPEAT kernel for quantized types: byte-exact copies by doubling concats
+                if (ggml_is_quantized(raw_k->type) || (dsv41_few_tokens() && nt <= 8)) {
+                    // no REPEAT kernel for quantized types: byte-exact copies by doubling concats; for a few tokens
+                    // (speculative decoding) this is also several times faster than REPEAT
                     ggml_tensor * rep = nullptr;
                     ggml_tensor * pw  = raw_k;
                     for (int64_t n = nt; n > 0; n >>= 1) {
@@ -824,6 +845,9 @@ ggml_tensor * llama_model_deepseek41::graph::build_attention41(
     cb(out, "attn_derope", il);
 
     out = ggml_permute(ctx0, ggml_reshape_3d(ctx0, out, n_head/n_groups*n_embd_head, n_groups, nt), 0, 2, 1, 3);
+    if (dsv41_few_tokens() && nt > 1 && nt <= 8) {
+        out = ggml_cont(ctx0, out); // lets backends read each group's weights once for all tokens
+    }
     ggml_tensor * oa = ggml_mul_mat(ctx0, layer.wo_a, out);
     cb(oa, "attn_wo_a", il);
     oa = ggml_cont_2d(ctx0, ggml_permute(ctx0, oa, 0, 2, 1, 3), o_lora_rank*n_groups, nt);

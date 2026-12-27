@@ -7027,6 +7027,17 @@ static bool ggml_vk_should_use_mmvq(const vk_device& device, uint32_t m, uint32_
     GGML_UNUSED(m);
 }
 
+// a few columns for each of several matrices: [k, m, g] x [k, n, g] with n <= mul_mat_vec_max_cols
+static bool ggml_vk_mul_mat_vec_grouped(const ggml_backend_vk_context * ctx, const ggml_tensor * dst) {
+    static const bool disabled = getenv("GGML_VK_DISABLE_GROUPED_MV") != nullptr;
+    const ggml_tensor * src0 = dst->src[0];
+    const ggml_tensor * src1 = dst->src[1];
+    return !disabled && ctx->num_additional_fused_ops == 0 && dst->ne[1] > 1 && dst->ne[1] <= mul_mat_vec_max_cols &&
+           src0->ne[2] == src1->ne[2] && src0->ne[3] == 1 && src1->ne[3] == 1 &&
+           src1->ne[2] <= ctx->device->properties.limits.maxComputeWorkGroupCount[1] &&
+           ggml_is_quantized(src0->type) && src1->type == GGML_TYPE_F32 && ggml_is_contiguous(src0) && ggml_is_contiguous(src1) && ggml_is_contiguous(dst);
+}
+
 static void ggml_vk_mul_mat_vec_q_f16(ggml_backend_vk_context * ctx, vk_context& subctx, const struct ggml_cgraph * cgraph, int node_idx, bool swap_inputs = false) {
     ggml_tensor * dst = cgraph->nodes[node_idx];
     const ggml_tensor * src0 = dst->src[swap_inputs ? 1 : 0];
@@ -7057,10 +7068,11 @@ static void ggml_vk_mul_mat_vec_q_f16(ggml_backend_vk_context * ctx, vk_context&
     const uint64_t r2 = ne12 / ne02;
     const uint64_t r3 = ne13 / ne03;
 
-    // batch_n indicates that we need to compute a few vector results, and this assumes
-    // ne12 and ne13 are 1. It overloads the batch_strides to hold the row strides.
-    GGML_ASSERT(ne11 == 1 || ne12 * ne13 == 1);
+    // batch_n indicates that we need to compute a few vector results. It overloads the batch_strides to hold the
+    // row strides; with ne12 > 1 the shader steps over NUM_COLS rows per batch entry.
     bool batch_n = ne11 > 1;
+    const bool grouped = batch_n && ne12 * ne13 > 1;
+    GGML_ASSERT(!grouped || ggml_vk_mul_mat_vec_grouped(ctx, dst));
 
     const bool x_non_contig = !ggml_vk_dim01_contiguous(src0);
 
@@ -7206,7 +7218,7 @@ static void ggml_vk_mul_mat_vec_q_f16(ggml_backend_vk_context * ctx, vk_context&
     }
 
     // For batch_n, the A matrix is the same for each batch, and B/D use the row stride as the batch stride
-    uint32_t stride_batch_x = batch_n ? 0 : (qx_needs_dequant ? ne00*ne01 : ggml_vk_batch_stride(src0));
+    uint32_t stride_batch_x = batch_n && !grouped ? 0 : (qx_needs_dequant ? ne00*ne01 : ggml_vk_batch_stride(src0));
     uint32_t stride_batch_y = batch_n ? ne10 : ((qy_needs_dequant || quantize_y) ? ne10*ne11 : ggml_vk_batch_stride(src1));
     uint32_t stride_batch_d = batch_n ? ne20 : (ne20*ne21);
 
@@ -7700,7 +7712,8 @@ void ggml_vk_mul_mat(ggml_backend_vk_context * ctx, vk_context& subctx, const st
         ggml_vk_mul_mat_vec_q_f16(ctx, subctx, cgraph, node_idx, true);
     // mul_mat_vec supports batching ne12*ne13 when ne11==1, or treating ne11 as the batch size (up to four)
     // when ne12 and ne13 are one.
-    } else if ((dst->ne[1] == 1 || (dst->ne[1] <= mul_mat_vec_max_cols && src1->ne[2] * src1->ne[3] == 1)) &&
+    // or both, for one matrix per batch entry and contiguous tensors (grouped projections of a few tokens)
+    } else if ((dst->ne[1] == 1 || (dst->ne[1] <= mul_mat_vec_max_cols && src1->ne[2] * src1->ne[3] == 1) || ggml_vk_mul_mat_vec_grouped(ctx, dst)) &&
                (src0->type == GGML_TYPE_F32 || src0->type == GGML_TYPE_F16 || src0->type == GGML_TYPE_BF16 || ggml_is_quantized(src0->type))) {
         ggml_vk_mul_mat_vec_q_f16(ctx, subctx, cgraph, node_idx);
     } else {

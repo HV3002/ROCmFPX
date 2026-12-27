@@ -366,6 +366,20 @@ private:
 
     ggml_backend_sched_ptr sched;
 
+    // one scheduler and graph per small batch size: speculative decoding changes the batch size on almost every
+    // decode, and with a single scheduler each change rebuilds and reallocates the graph
+    static constexpr uint32_t N_GRAPH_SLOTS = 8;
+    struct graph_slot {
+        ggml_backend_sched_ptr sched;
+        llm_graph_result_ptr   res;
+        bool                   ready = false; // res is allocated in sched
+    };
+    std::array<graph_slot, N_GRAPH_SLOTS + 1> graph_slots;
+    ggml_backend_sched_t sched_sel = nullptr; // scheduler of the last decode, if it used a slot
+
+    ggml_backend_sched_t sched_cur() const { return sched_sel ? sched_sel : sched.get(); }
+    void graph_slots_invalidate();
+
     bool sched_need_reserve = true;
 
     // whether the reserve graph has a logits tensor, set in sched_reserve()

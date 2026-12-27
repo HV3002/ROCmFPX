@@ -4414,6 +4414,28 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
     ).set_spec().set_examples({LLAMA_EXAMPLE_SPECULATIVE, LLAMA_EXAMPLE_SERVER, LLAMA_EXAMPLE_CLI}));
 
     add_opt(common_arg(
+        {"--spec-ngram-adapt-n-max"}, "N",
+        string_format("maximum number of tokens to draft for ngram-adapt speculative decoding (default: %d)", params.speculative.ngram_adapt.n_max),
+        [](common_params & params, int value) {
+            if (value < 1 || value > 1024) {
+                throw std::invalid_argument("ngram-adapt n-max must be between 1 and 1024 inclusive");
+            }
+            params.speculative.ngram_adapt.n_max = value;
+        }
+    ).set_spec().set_examples({LLAMA_EXAMPLE_SPECULATIVE, LLAMA_EXAMPLE_SERVER, LLAMA_EXAMPLE_CLI}));
+    add_opt(common_arg(
+        {"--spec-ngram-adapt-cost"}, "P",
+        string_format("time for one more token in the batch relative to a batch of one; ngram-adapt drafts only while the chance that the draft holds is at least this (default: %.2f)", (double) params.speculative.ngram_adapt.cost),
+        [](common_params & params, const std::string & value) {
+            const float cost = std::stof(value);
+            if (!(cost >= 0.0f && cost <= 1.0f)) {
+                throw std::invalid_argument("ngram-adapt cost must be between 0 and 1 inclusive");
+            }
+            params.speculative.ngram_adapt.cost = cost;
+        }
+    ).set_spec().set_examples({LLAMA_EXAMPLE_SPECULATIVE, LLAMA_EXAMPLE_SERVER, LLAMA_EXAMPLE_CLI}));
+
+    add_opt(common_arg(
         {"--spec-ngram-map-k-size-n"}, "N",
         string_format("ngram size N for ngram-map-k speculative decoding, length of lookup n-gram (default: %d)", params.speculative.ngram_map_k.size_n),
         [](common_params & params, int value) {

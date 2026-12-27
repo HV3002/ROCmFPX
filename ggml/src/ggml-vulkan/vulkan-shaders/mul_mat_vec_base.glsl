@@ -40,6 +40,10 @@ layout (push_constant) uniform parameter
 #endif
 } p;
 
+layout (constant_id = 0) const uint BLOCK_SIZE = 32;
+layout (constant_id = 1) const uint NUM_ROWS = 1;
+layout (constant_id = 2) const uint NUM_COLS = 1;
+
 #ifdef MUL_MAT_ID
 uint expert_id;
 #endif
@@ -76,19 +80,16 @@ void get_offsets(out uint a_offset, out uint b_offset, out uint d_offset) {
 #ifdef MUL_MAT_ID
             (expert_i0 % p.ne11) * p.stride_b + p.expert_i1 * p.batch_stride_b;
 #else
-            batch_idx * p.batch_stride_b;
+            // several columns: the batch strides hold the column strides, matrices are contiguous
+            batch_idx * NUM_COLS * p.batch_stride_b;
 #endif
     d_offset =
 #ifdef MUL_MAT_ID
             expert_i0 * p.stride_d + p.expert_i1 * p.batch_stride_d;
 #else
-            batch_idx * p.batch_stride_d;
+            batch_idx * NUM_COLS * p.batch_stride_d;
 #endif
 }
-
-layout (constant_id = 0) const uint BLOCK_SIZE = 32;
-layout (constant_id = 1) const uint NUM_ROWS = 1;
-layout (constant_id = 2) const uint NUM_COLS = 1;
 
 #ifdef USE_SUBGROUP_ADD_NO_SHMEM
 void reduce_result(inout FLOAT_TYPE temp[NUM_COLS][NUM_ROWS], const in uint32_t d_offset, const in uint32_t first_row, const in uint32_t num_rows, const in uint32_t tid) {

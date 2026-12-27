@@ -137,6 +137,16 @@ This implementation looks for the last n-gram in history that matches the curren
 llama-server [...] --spec-type ngram-simple --spec-draft-n-max 64
 ```
 
+#### Adaptive n-gram (`ngram-adapt`)
+
+This implementation continues the last earlier spot that ends with the same tokens. It keeps a hit rate for each match length and drafts a token only while the chance that the whole draft holds is worth the extra time in the batch, so text that does not repeat costs little. It drafts only while one sequence is active.
+
+Set `LLAMA_GRAPH_SLOTS=1` to keep a compute graph for each small batch size instead of rebuilding it when the draft length changes.
+
+```
+LLAMA_GRAPH_SLOTS=1 llama-server [...] --spec-type ngram-adapt
+```
+
 #### n-gram Map Key (`ngram-map-k`)
 
 This implementation looks for the current n-gram of size n (called the _key_) in the token history. If the key n-gram is followed by the same m tokens (called the _mgram_) multiple times, it creates a draft using these m tokens. This approach requires a minimum number of occurrences (argument `--spec-ngram-map-k-min-hits`, default is 1) before generating drafts.
@@ -224,7 +234,7 @@ Use exactly one of these options:
 ### General Speculative Parameters
 
 ```
---spec-type [none|draft-simple|draft-eagle3|draft-dflash|draft-dspark|draft-mtp|ngram-cache|ngram-simple|ngram-map-k|ngram-map-k4v|ngram-mod]
+--spec-type [none|draft-simple|draft-eagle3|draft-dflash|draft-dspark|draft-mtp|ngram-cache|ngram-simple|ngram-adapt|ngram-map-k|ngram-map-k4v|ngram-mod]
                                         comma-separated list of types of speculative decoding to use
                                         (default: none)
                                         (env: LLAMA_ARG_SPEC_TYPE)
@@ -336,6 +346,16 @@ Use exactly one of these options:
                                         minimum hits for ngram-simple speculative decoding (default: 1)
 ```
 
+### Adaptive n-gram Parameters
+
+```
+--spec-ngram-adapt-n-max                N
+                                        maximum number of tokens to draft for ngram-adapt speculative decoding (default: 3)
+--spec-ngram-adapt-cost                 P
+                                        time for one more token in the batch relative to a batch of one; ngram-adapt drafts only
+                                        while the chance that the draft holds is at least this (default: 0.36)
+```
+
 ### n-gram Map Key Parameters
 
 ```
@@ -372,6 +392,7 @@ Specifies a comma-separated list of speculative decoding types to use.
 | `draft-mtp` | Use Multi Token Prediction (MTP) heads from the main model |
 | `ngram-cache` | Use n-gram cache lookup |
 | `ngram-simple` | Use simple n-gram pattern matching |
+| `ngram-adapt` | Use n-gram matches that have proven reliable so far |
 | `ngram-map-k` | Use n-gram pattern matching with n-gram-keys |
 | `ngram-map-k4v` | Use n-gram pattern matching with n-gram-keys and up to four m-gram values (experimental) |
 | `ngram-mod` | Use basic ngram hasher for speculative decoding with shared pool |

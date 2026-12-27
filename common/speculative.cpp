@@ -19,6 +19,7 @@
 #include <fstream>
 #include <iomanip>
 #include <map>
+#include <unordered_map>
 #include <cinttypes>
 
 #define SPC_DBG(fmt, ...) LOG_DBG("spec %12.*s: " fmt, 12, __func__, __VA_ARGS__)
@@ -79,6 +80,7 @@ const std::map<std::string, common_speculative_type> common_speculative_type_fro
     {"draft-dflash",  COMMON_SPECULATIVE_TYPE_DRAFT_DFLASH},
     {"draft-dspark",  COMMON_SPECULATIVE_TYPE_DRAFT_DSPARK},
     {"ngram-simple",  COMMON_SPECULATIVE_TYPE_NGRAM_SIMPLE},
+    {"ngram-adapt",   COMMON_SPECULATIVE_TYPE_NGRAM_ADAPT},
     {"ngram-map-k",   COMMON_SPECULATIVE_TYPE_NGRAM_MAP_K},
     {"ngram-map-k4v", COMMON_SPECULATIVE_TYPE_NGRAM_MAP_K4V},
     {"ngram-mod",     COMMON_SPECULATIVE_TYPE_NGRAM_MOD},
@@ -2014,6 +2016,138 @@ struct common_speculative_impl_ngram_simple : public common_speculative_impl {
     }
 };
 
+// ngram-adapt: draft-free drafting that learns how far to trust each kind of match.
+// A draft continues the last earlier spot that ends with the same tokens. For every token of the output, drafted or
+// not, it checks what that rule would have predicted, and keeps a hit rate per (match length, last two spots agree).
+// A token is drafted only while the chance that the whole draft holds is worth its cost in the batch.
+struct common_speculative_impl_ngram_adapt : public common_speculative_impl {
+    static constexpr int L_CAP = 12;
+
+    struct spot { int32_t pos = -1; bool agree = false; };
+    struct rate { float hit = 0.0f; float n = 0.0f; };
+
+    struct seq_info {
+        llama_tokens toks;                            // indexed so far
+        std::unordered_map<uint64_t, spot> last;      // token pair -> position after its last occurrence
+        rate rates[L_CAP + 1][2];
+    };
+
+    std::vector<seq_info> sinfos;
+    float cost; // time for one more token in the batch, relative to a batch of one
+
+    common_speculative_impl_ngram_adapt(uint32_t n_seq, int32_t n_max, float cost)
+        : common_speculative_impl(COMMON_SPECULATIVE_TYPE_NGRAM_ADAPT, n_seq, n_max), sinfos(n_seq), cost(cost) {
+        SPC_INF("adding speculative implementation 'ngram-adapt' (n_max=%d, cost=%.2f)\n", n_max, cost);
+    }
+
+    static uint64_t pair_key(llama_token a, llama_token b) { return ((uint64_t) (uint32_t) a << 32) | (uint32_t) b; }
+
+    // the token that followed the last earlier spot ending like ctx, and how many tokens match there
+    static bool look(const seq_info & si, const llama_tokens & ctx, llama_token & tok, int & len, bool & agree) {
+        const int n = (int) ctx.size();
+        if (n < 2) {
+            return false;
+        }
+        auto it = si.last.find(pair_key(ctx[n - 2], ctx[n - 1]));
+        if (it == si.last.end()) {
+            return false;
+        }
+        const int p = it->second.pos;
+        len = 2;
+        while (len < L_CAP && len < n && p - 1 - len >= 0 && si.toks[p - 1 - len] == ctx[n - 1 - len]) {
+            len++;
+        }
+        tok   = si.toks[p];
+        agree = it->second.agree;
+        return true;
+    }
+
+    static float chance(const seq_info & si, int len, bool agree) {
+        const rate & r = si.rates[len][agree];
+        const float prior = std::min(0.8f, 0.1f + 0.06f*len + (agree ? 0.15f : 0.0f));
+        return (r.hit + 4.0f*prior)/(r.n + 4.0f);
+    }
+
+    static void push(seq_info & si, llama_token t) {
+        const int n = (int) si.toks.size();
+        if (n >= 2) {
+            const llama_tokens ctx(si.toks.begin() + std::max(0, n - L_CAP), si.toks.end());
+            llama_token tok; int len; bool agree;
+            if (look(si, ctx, tok, len, agree)) {
+                rate & r = si.rates[len][agree];
+                r.hit = 0.98f*r.hit + (tok == t ? 1.0f : 0.0f);
+                r.n   = 0.98f*r.n   + 1.0f;
+            }
+            spot & sp = si.last[pair_key(si.toks[n - 2], si.toks[n - 1])];
+            sp.agree = sp.pos >= 0 && si.toks[sp.pos] == t;
+            sp.pos   = n;
+        }
+        si.toks.push_back(t);
+    }
+
+    // follow the prompt; on a different or shorter text, index it again but keep the hit rates
+    static void sync(seq_info & si, const llama_tokens & prompt) {
+        const size_t n = si.toks.size();
+        const size_t chk = std::min<size_t>(n, 64);
+        if (prompt.size() < n || !std::equal(si.toks.end() - chk, si.toks.end(), prompt.begin() + (n - chk))) {
+            si.toks.clear();
+            si.last.clear();
+        }
+        for (size_t i = si.toks.size(); i < prompt.size(); ++i) {
+            push(si, prompt[i]);
+        }
+    }
+
+    void begin(llama_seq_id seq_id, const llama_tokens & prompt) override {
+        auto & si = sinfos[seq_id];
+        si = seq_info();
+        sync(si, prompt);
+    }
+
+    bool process(const common_batch & /*batch*/) override { return true; }
+
+    void draft(common_speculative_draft_params_vec & dparams) override {
+        // several active sequences already share each pass: more tokens would cost more than they save
+        const bool solo = std::count_if(dparams.begin(), dparams.end(), [](const auto & dp) { return dp.drafting; }) <= 1;
+        for (llama_seq_id seq_id = 0; seq_id < (llama_seq_id) n_seq; ++seq_id) {
+            auto & dp = dparams[seq_id];
+            if (!dp.drafting) {
+                continue;
+            }
+            auto & si = sinfos[seq_id];
+            sync(si, *dp.prompt);
+            if (!solo) {
+                continue;
+            }
+
+            // id_last is not in the prompt yet: it is indexed on the next call
+            const int n = (int) si.toks.size();
+            llama_tokens ctx(si.toks.begin() + std::max(0, n - (L_CAP - 1)), si.toks.end());
+            ctx.push_back(dp.id_last);
+
+            float q = 1.0f;
+            const int m = std::min(n_max, dp.n_max);
+            while ((int) dp.result->size() < m) {
+                llama_token tok; int len; bool agree;
+                if (!look(si, ctx, tok, len, agree)) {
+                    break;
+                }
+                q *= chance(si, len, agree);
+                if (q < cost) {
+                    break;
+                }
+                dp.result->push_back(tok);
+                ctx.push_back(tok);
+                if (ctx.size() > (size_t) L_CAP) {
+                    ctx.erase(ctx.begin());
+                }
+            }
+        }
+    }
+
+    void accept(llama_seq_id /*seq_id*/, uint16_t /*n_accepted*/, bool /*is_other*/) override {}
+};
+
 struct common_speculative_impl_ngram_map_k : public common_speculative_impl {
     // n_seq configs
     std::vector<common_ngram_map> config;
@@ -2456,6 +2590,7 @@ std::string common_speculative_type_to_str(common_speculative_type type) {
         case COMMON_SPECULATIVE_TYPE_DRAFT_DFLASH:  return "draft-dflash";
         case COMMON_SPECULATIVE_TYPE_DRAFT_DSPARK:  return "draft-dspark";
         case COMMON_SPECULATIVE_TYPE_NGRAM_SIMPLE:  return "ngram-simple";
+        case COMMON_SPECULATIVE_TYPE_NGRAM_ADAPT:   return "ngram-adapt";
         case COMMON_SPECULATIVE_TYPE_NGRAM_MAP_K:   return "ngram-map-k";
         case COMMON_SPECULATIVE_TYPE_NGRAM_MAP_K4V: return "ngram-map-k4v";
         case COMMON_SPECULATIVE_TYPE_NGRAM_MOD:     return "ngram-mod";
@@ -2551,6 +2686,9 @@ int32_t common_speculative_n_max(const common_params_speculative * spec) {
                 break;
             case COMMON_SPECULATIVE_TYPE_NGRAM_SIMPLE:
                 n_max = std::max(n_max, (int32_t) spec->ngram_simple.size_m);
+                break;
+            case COMMON_SPECULATIVE_TYPE_NGRAM_ADAPT:
+                n_max = std::max(n_max, spec->ngram_adapt.n_max);
                 break;
             case COMMON_SPECULATIVE_TYPE_NGRAM_MAP_K:
                 n_max = std::max(n_max, (int32_t) spec->ngram_map_k.size_m);
@@ -2841,11 +2979,12 @@ common_speculative * common_speculative_init(common_params_speculative & params,
         };
 
         // when adding a new type - update here the logic above
-        static_assert(COMMON_SPECULATIVE_TYPE_COUNT == 12);
+        static_assert(COMMON_SPECULATIVE_TYPE_COUNT == 13);
 
         // this list here defines the priority of the speculators
         // the one with highest priority are listed first
         add_config_if_enabled(COMMON_SPECULATIVE_TYPE_NGRAM_SIMPLE);
+        add_config_if_enabled(COMMON_SPECULATIVE_TYPE_NGRAM_ADAPT);
         add_config_if_enabled(COMMON_SPECULATIVE_TYPE_NGRAM_MAP_K);
         add_config_if_enabled(COMMON_SPECULATIVE_TYPE_NGRAM_MAP_K4V);
         add_config_if_enabled(COMMON_SPECULATIVE_TYPE_NGRAM_MOD);
@@ -2906,6 +3045,11 @@ common_speculative * common_speculative_init(common_params_speculative & params,
                     /* .state  = */ config_simple
                 );
                 impls.push_back(std::move(state));
+                break;
+            }
+            case COMMON_SPECULATIVE_TYPE_NGRAM_ADAPT: {
+                impls.push_back(std::make_unique<common_speculative_impl_ngram_adapt>(
+                            n_seq, config.params.ngram_adapt.n_max, config.params.ngram_adapt.cost));
                 break;
             }
             case COMMON_SPECULATIVE_TYPE_NGRAM_MAP_K: {
