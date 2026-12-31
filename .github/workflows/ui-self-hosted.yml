@@ -46,6 +46,7 @@ concurrency:
 
 jobs:
   ui-build:
+    if: ${{ github.repository == 'ggml-org/llama.cpp' }}
     name: Build static output
     uses: ./.github/workflows/ui-build-self-hosted.yml
     permissions:
