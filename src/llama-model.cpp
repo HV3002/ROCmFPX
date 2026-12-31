@@ -1938,7 +1938,7 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
         }
     }
 
-    ml.done_getting_tensors();
+    ml.done_getting_tensors(ml.partial_load);
 
     if (per_layer_tok_embd && ml.lazy.has(per_layer_tok_embd)) {
         LLAMA_LOG_INFO("%s: enabling prefetch for '%s'\n", __func__, per_layer_tok_embd->name);
@@ -3588,6 +3588,7 @@ llama_model_params llama_model_default_params() {
         /*.no_host                     =*/ false,
         /*.no_alloc                    =*/ false,
         /*.load_mtp                    =*/ false,
+        /*.partial_load                =*/ false,
     };
 
     return result;
@@ -3607,6 +3608,10 @@ void llama_model_free(llama_model * model) {
 
 int32_t llama_model_n_ctx_train(const llama_model * model) {
     return model->hparams.n_ctx_train;
+}
+
+uint32_t llama_n_pos_per_embd(const llama_model * model) {
+    return model->hparams.n_pos_per_embd();
 }
 
 int32_t llama_model_n_embd(const llama_model * model) {

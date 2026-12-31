@@ -80,7 +80,7 @@ public:
     // llama_memory_hybrid_iswa specific API
     //
 
-    llama_kv_cache_iswa * get_mem_attn() const;
+    LLAMA_API llama_kv_cache_iswa * get_mem_attn() const;
     llama_memory_recurrent * get_mem_recr() const;
 
 private:

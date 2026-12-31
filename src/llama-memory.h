@@ -101,6 +101,13 @@ struct llama_memory_i {
     // getters
     virtual bool get_can_shift() const = 0;
 
+    // opt-in: M-RoPE sections may be shifted together
+    virtual void set_mrope_shift(bool enable) { (void) enable; }
+    virtual bool get_mrope_shift() const { return false; }
+
+    // move the tail position of the recurrent state, no-op without one
+    virtual void seq_recr_tail_set_pos(llama_seq_id seq_id, llama_pos pos) { (void) seq_id; (void) pos; }
+
     //
     // ops
     //

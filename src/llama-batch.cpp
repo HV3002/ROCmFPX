@@ -342,7 +342,9 @@ bool llama_batch_allocr::init(
     // consistency checks
     //
 
-    if (n_pos_per_embd > 1) {
+    if (n_pos_per_embd > 1 && mem && mem->get_mrope_shift()) {
+        // the caller manages the positions
+    } else if (n_pos_per_embd > 1) {
         // in a mixed batch, the first entry of each seq picks the rule
         std::vector<int8_t> seq_first_embd(n_seq_max, batch.token ? 0 : 1);
         if (mixed) {

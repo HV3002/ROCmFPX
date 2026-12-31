@@ -599,6 +599,33 @@ struct common_params {
     ggml_type cache_type_k = GGML_TYPE_F16; // KV cache data type for the K
     ggml_type cache_type_v = GGML_TYPE_F16; // KV cache data type for the V
 
+    // omni models (see tools/omni)
+    std::string tts_model                = ""; // TTS weights GGUF
+    std::string apm_model                = ""; // audio encoder GGUF
+    std::string vpm_model                = ""; // vision encoder GGUF
+    std::string projector_model          = ""; // projector GGUF
+    std::string tts_bin_dir              = ""; // directory containing TTS projector/token2wav assets
+    int32_t     tts_n_ctx                = 0;  // MiniCPM-o 5.5 TTS context size, 0 = the TTS model's trained context
+    std::string vpm_preprocess           = "";    // vision preprocessing: "cpu" | "gpu" (empty = default/env)
+
+    // VoxCPM2 TTS
+    std::string voxcpm2_base_lm      = ""; // VoxCPM2 BaseLM GGUF path
+    std::string voxcpm2_acoustic     = ""; // VoxCPM2 Acoustic GGUF path
+    int         voxcpm2_n_gpu_layers = -1; // GPU layers for VoxCPM2 (-1 = all)
+
+    // Apple Neural Engine (CoreML) support
+    std::string vision_coreml_model_path     = ""; // path to CoreML .mlmodelc for vision ANE
+    std::string token2wav_coreml_model_path  = ""; // path to CoreML model (.mlmodelc/.mlpackage) for token2wav DiT
+
+    // TensorRT support
+    std::string token2wav_trt_vocoder_engine = ""; // path to TensorRT .plan engine for token2wav vocoder
+    std::string vision_trt_engine_path       = ""; // path to TRT engine (.plan) for vision encoder
+
+    // expert streaming of llama.cpp-omni, not used here (see moe_cache_size)
+    int32_t moe_slot_bank        = 0;
+    int32_t moe_decode_window    = 0;
+    int32_t moe_prefill_resident = 0;
+
     size_t moe_cache_size = 0; // GPU cache size in bytes for the MoE experts kept in the CPU, split among the GPUs like the layers
 
     common_conversation_mode conversation_mode = COMMON_CONVERSATION_MODE_AUTO;

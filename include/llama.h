@@ -378,6 +378,7 @@ extern "C" {
         bool no_host;         // bypass host buffer allowing extra buffers to be used
         bool no_alloc;        // only load metadata and simulate memory allocations
         bool load_mtp;        // whether to load MTP layers
+        bool partial_load;    // allow files with more tensors than the architecture uses
     };
 
     struct llama_sampler_seq_config {
@@ -630,6 +631,9 @@ extern "C" {
     LLAMA_API int32_t llama_model_n_head_kv    (const struct llama_model * model);
     LLAMA_API int32_t llama_model_n_swa        (const struct llama_model * model);
 
+    // Number of position entries per embedding (1 for RoPE, 4 for M-RoPE)
+    LLAMA_API uint32_t llama_n_pos_per_embd(const struct llama_model * model);
+
     // Get the model's RoPE frequency scaling factor
     LLAMA_API float llama_model_rope_freq_scale_train(const struct llama_model * model);
 
@@ -840,6 +844,15 @@ extern "C" {
     LLAMA_API llama_pos llama_memory_seq_pos_max(
             llama_memory_t mem,
               llama_seq_id seq_id);
+
+    // Apply any pending memory updates (e.g. a queued K-shift) before reading the state
+    LLAMA_API bool llama_memory_update(struct llama_context * ctx);
+
+    // Move the recurrent-state tail position of a sequence
+    LLAMA_API void llama_memory_recr_tail_set_pos(llama_memory_t mem, llama_seq_id seq_id, llama_pos pos);
+
+    // Allow uniform position shifts for multi-section RoPE (M-RoPE) memories
+    LLAMA_API void llama_memory_set_mrope_shift(llama_memory_t mem, bool enable);
 
     // Check if the memory supports shifting
     LLAMA_API bool llama_memory_can_shift(llama_memory_t mem);
@@ -1654,6 +1667,8 @@ extern "C" {
     LLAMA_API struct llama_sampler * llama_sampler_init_infill(const struct llama_vocab * vocab);
 
     // Returns the seed used by the sampler if applicable, LLAMA_DEFAULT_SEED otherwise
+    // std::mt19937 of the dist sampler, or NULL
+    LLAMA_API void * llama_sampler_get_rng(const struct llama_sampler * smpl);
     LLAMA_API uint32_t llama_sampler_get_seed(const struct llama_sampler * smpl);
 
     /// @details Sample and accept a token from the idx-th output of the last evaluation

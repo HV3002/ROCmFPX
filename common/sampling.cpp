@@ -888,6 +888,10 @@ std::vector<llama_token> common_sampler_sample_and_accept_n(struct common_sample
     return common_sampler_sample_and_accept_n(gsmpl, ctx, idxs, draft, grammar_first);
 }
 
+void * common_sampler_get_rng(struct common_sampler * gsmpl) {
+    return gsmpl && gsmpl->chain ? llama_sampler_get_rng(gsmpl->chain) : nullptr;
+}
+
 uint32_t common_sampler_get_seed(const struct common_sampler * gsmpl) {
     return llama_sampler_get_seed(gsmpl->chain);
 }

@@ -133,6 +133,9 @@ public:
 
     bool get_can_shift() const override;
 
+    void set_mrope_shift(bool enable) override { mrope_shift = enable; }
+    bool get_mrope_shift() const override { return mrope_shift; }
+
     void clear(bool data) override;
 
     bool seq_rm  (llama_seq_id seq_id,                              llama_pos p0, llama_pos p1) override;
@@ -233,12 +236,35 @@ public:
 
     void set_input_k_shift(ggml_tensor * dst) const;
 
-    void set_input_kq_mask   (ggml_tensor * dst, const llama_ubatch * ubatch, bool causal_attn) const;
+    // sinfo: cells of the ubatch, needed when several embeddings share one position (ZYXT canvas)
+    void set_input_kq_mask   (ggml_tensor * dst, const llama_ubatch * ubatch, bool causal_attn, const slot_info * sinfo = nullptr) const;
     void set_input_pos_bucket(ggml_tensor * dst, const llama_ubatch * ubatch) const;
     void set_input_rel_dist  (ggml_tensor * dst, const llama_ubatch * ubatch, int32_t rel_extent) const;
 
     void set_input_k_rot(ggml_tensor * dst) const;
     void set_input_v_rot(ggml_tensor * dst) const;
+
+    // Collect pos-ordered (stable by cell index) T/H/W for seq_id. T=pos, H=ext.y, W=ext.x.
+    LLAMA_API bool collect_seq_thw(
+            llama_seq_id              seq_id,
+            std::vector<llama_pos> & out_t,
+            std::vector<llama_pos> & out_h,
+            std::vector<llama_pos> & out_w) const;
+
+    // Canvas kv_surgery: inverse-rotate full-attn keys from old T/H/W onto new T/H/W
+    // (IMROPE section-wise), then update cell pos/ext. `old_t/h/w` and `new_t/h/w`
+    // describe the suffix starting at sequence index `start` (pos-ordered cells).
+    // Empty `ils` = every layer in this cache. Caller must apply pending K-shift first.
+    LLAMA_API bool realign_seq_canvas_keys(
+            llama_seq_id                 seq_id,
+            int32_t                     start,
+            const std::vector<llama_pos> & old_t,
+            const std::vector<llama_pos> & old_h,
+            const std::vector<llama_pos> & old_w,
+            const std::vector<llama_pos> & new_t,
+            const std::vector<llama_pos> & new_h,
+            const std::vector<llama_pos> & new_w,
+            const std::vector<int32_t>  * ils = nullptr);
 
     // true if llama_kv_cell_ext holds information that has to survive a state save/restore
     bool has_cell_ext() const;
@@ -284,6 +310,8 @@ private:
     // env: LLAMA_ATTN_ROT_DISABLE
     uint32_t n_rot_k = 0;
     uint32_t n_rot_v = 0;
+
+    bool mrope_shift = false;
 
     // if all layers participating in the cache have constant head size, the value is stored here
     // otherwise the value is -1

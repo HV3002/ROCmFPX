@@ -4206,6 +4206,11 @@ llama_context * llama_init_from_model(
     return nullptr;
 }
 
+llama_context * llama_init_for_external_head(llama_model * model, llama_context_params params) {
+    params.embeddings = true;
+    return llama_init_from_model(model, params);
+}
+
 // deprecated
 llama_context * llama_new_context_with_model(
                  llama_model * model,
@@ -4550,6 +4555,22 @@ llama_pos llama_memory_seq_pos_max(
     }
 
     return mem->seq_pos_max(seq_id);
+}
+
+void llama_memory_set_mrope_shift(llama_memory_t mem, bool enable) {
+    if (mem) {
+        mem->set_mrope_shift(enable);
+    }
+}
+
+bool llama_memory_update(llama_context * ctx) {
+    return ctx->memory_update(false);
+}
+
+void llama_memory_recr_tail_set_pos(llama_memory_t mem, llama_seq_id seq_id, llama_pos pos) {
+    if (mem) {
+        mem->seq_recr_tail_set_pos(seq_id, pos);
+    }
 }
 
 bool llama_memory_can_shift(llama_memory_t mem) {

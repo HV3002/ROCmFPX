@@ -82,6 +82,7 @@ struct llama_model_loader {
     bool use_mmap = false;
     bool use_direct_io = false;
     bool check_tensors;
+    bool partial_load = false;
     bool no_alloc;
     bool load_mtp;
 

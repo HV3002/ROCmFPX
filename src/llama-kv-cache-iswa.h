@@ -87,7 +87,7 @@ public:
     // llama_kv_cache_iswa specific API
     //
 
-    llama_kv_cache * get_base() const;
+    LLAMA_API llama_kv_cache * get_base() const;
     llama_kv_cache * get_swa () const;
 
 private:

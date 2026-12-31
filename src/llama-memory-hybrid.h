@@ -58,6 +58,11 @@ public:
 
     bool get_can_shift() const override;
 
+    void set_mrope_shift(bool enable) override;
+    bool get_mrope_shift() const override;
+
+    void seq_recr_tail_set_pos(llama_seq_id seq_id, llama_pos pos) override;
+
     void clear(bool data) override;
 
     bool seq_rm  (llama_seq_id seq_id,                              llama_pos p0, llama_pos p1) override;
@@ -80,7 +85,7 @@ public:
     // llama_memory_hybrid specific API
     //
 
-    llama_kv_cache * get_mem_attn() const;
+    LLAMA_API llama_kv_cache * get_mem_attn() const;
     llama_memory_recurrent * get_mem_recr() const;
 
 private:

@@ -723,6 +723,7 @@ struct mtmd_context {
                 } break;
             case PROJECTOR_TYPE_MINICPMV4_6:
             case PROJECTOR_TYPE_MINICPMV4_7:
+            case PROJECTOR_TYPE_MINICPMO5_5:
                 {
                     slice_tmpl        = MTMD_SLICE_TMPL_MINICPMV_2_6;
                     tok_ov_img_start  = {lookup_token("<image>")};
@@ -1512,7 +1513,8 @@ struct mtmd_tokenizer {
             const bool has_tiling_grid = (preproc_out.grid_x > 0 && preproc_out.grid_y > 0)
                 || preproc_out.has_overview();
 
-            if (has_tiling_grid && ctx->proj_type_v() == PROJECTOR_TYPE_MINICPMV4_7) {
+            if (has_tiling_grid && (ctx->proj_type_v() == PROJECTOR_TYPE_MINICPMV4_7 ||
+                                    ctx->proj_type_v() == PROJECTOR_TYPE_MINICPMO5_5)) {
                 GGML_ASSERT(bitmaps.size() == 1);
                 if (ctx->use_image_id) {
                     add_text("<image_id>" + std::to_string(n_images_added) + "</image_id>", true);

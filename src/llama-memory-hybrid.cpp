@@ -132,7 +132,20 @@ llama_memory_context_ptr llama_memory_hybrid::init_update(llama_context * lctx, 
 
 bool llama_memory_hybrid::get_can_shift() const {
     // a shift drops a middle range: the attention cache forgets it, the recurrent state cannot (seq_rm keeps the state)
-    return false;
+    // callers that opted in (tools/omni) handle the recurrent state themselves
+    return mem_attn->get_mrope_shift() && mem_attn->get_can_shift();
+}
+
+void llama_memory_hybrid::set_mrope_shift(bool enable) {
+    mem_attn->set_mrope_shift(enable);
+}
+
+bool llama_memory_hybrid::get_mrope_shift() const {
+    return mem_attn->get_mrope_shift();
+}
+
+void llama_memory_hybrid::seq_recr_tail_set_pos(llama_seq_id seq_id, llama_pos pos) {
+    mem_recr->seq_recr_tail_set_pos(seq_id, pos);
 }
 
 void llama_memory_hybrid::clear(bool data) {

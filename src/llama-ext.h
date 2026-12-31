@@ -8,7 +8,14 @@
 
 #include <cstdint>
 #include <map>
+#include <memory>
 #include <vector>
+
+// Share a read-only file mapping. Returns an empty handle if mapping is unsupported.
+LLAMA_API std::shared_ptr<const uint8_t> llama_map_file_readonly(const char * path, size_t & size);
+
+// Context for a caller-owned output head: hidden states are always available.
+LLAMA_API llama_context * llama_init_for_external_head(llama_model * model, llama_context_params params);
 
 // Reserve a new compute graph. It is valid until the next call to llama_graph_reserve.
 LLAMA_API struct ggml_cgraph * llama_graph_reserve(
