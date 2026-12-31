@@ -49,6 +49,7 @@ concurrency:
 
 jobs:
   server:
+    if: ${{ github.repository == 'ggml-org/llama.cpp' }}
     runs-on: hf-jobs-cpu-performance
 
     strategy:
