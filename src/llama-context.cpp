@@ -261,6 +261,7 @@ llama_context::llama_context(
 
     // +1: id n_layer() taps the output of the last layer ("input" of the head)
     cparams.embeddings_layer_inp.resize(hparams.n_layer() + 1, false);
+    cparams.embeddings_layer_inp_attn = false;
     embd_layer_inp.resize(hparams.n_layer() + 1);
 
     cparams.ctx_type          = params.ctx_type;
@@ -1427,6 +1428,23 @@ void llama_context::set_embeddings_layer_inp(uint32_t lid, bool enable) {
 
     // note: without this reserve, the draft acceptance drops to zero. not sure why - this is unexpected
     sched_need_reserve = true;
+}
+
+bool llama_context::set_embeddings_layer_inp_attn(bool value) {
+    LLAMA_LOG_DEBUG("%s: value = %d\n", __func__, value);
+
+    // only the qwen4exp graph exposes an attention input that differs from the layer input
+    if (value && model.arch != LLM_ARCH_QWEN4EXP) {
+        return false;
+    }
+
+    if (cparams.embeddings_layer_inp_attn != value) {
+        sched_need_reserve = true;
+    }
+
+    cparams.embeddings_layer_inp_attn = value;
+
+    return true;
 }
 
 void llama_context::set_nextn_layer_offset(int32_t offset) {
@@ -4383,6 +4401,10 @@ void llama_set_embeddings_nextn(llama_context * ctx, bool value, bool masked) {
 
 void llama_set_embeddings_layer_inp(llama_context * ctx, uint32_t lid, bool value) {
     ctx->set_embeddings_layer_inp(lid, value);
+}
+
+bool llama_set_embeddings_layer_inp_attn(llama_context * ctx, bool value) {
+    return ctx->set_embeddings_layer_inp_attn(value);
 }
 
 void llama_set_nextn_layer_offset(llama_context * ctx, int32_t offset) {

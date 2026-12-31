@@ -484,7 +484,18 @@ llama_model_qwen4exp::graph::graph(const llama_model & model, const llm_graph_pa
     ggml_build_forward_expand(gf, res_hc);
 
     for (int il = 0; il < n_layer; ++il) {
-        res->t_layer_inp[il] = res_hc;
+        const bool tap_layer_inp = (size_t) il < cparams.embeddings_layer_inp.size() && cparams.embeddings_layer_inp[il];
+
+        if (tap_layer_inp && !cparams.embeddings_layer_inp_attn) {
+            // drafters read one n_embd wide stream: the mean of the hyper-connection streams
+            ggml_tensor * mean = ggml_view_2d(ctx0, res_hc, n_embd, n_tokens, res_hc->nb[2], 0);
+            for (int64_t s = 1; s < hc; ++s) {
+                mean = ggml_add(ctx0, mean, ggml_view_2d(ctx0, res_hc, n_embd, n_tokens, res_hc->nb[2], s*res_hc->nb[1]));
+            }
+            res->t_layer_inp[il] = ggml_scale(ctx0, mean, 1.0f / (float) hc);
+            cb(res->t_layer_inp[il], "layer_inp", il);
+            ggml_build_forward_expand(gf, res->t_layer_inp[il]);
+        }
 
         if (hparams.is_ple(il)) {
             res_hc = build_ple(inp->get_recr(), ple_emb, res_hc, il);
@@ -498,6 +509,11 @@ llama_model_qwen4exp::graph::graph(const llama_model & model, const llm_graph_pa
                 model.layers[il].hc_attn_inject,
                 model.layers[il].hc_attn_down_inject,
                 &inject, il);
+
+        if (tap_layer_inp && cparams.embeddings_layer_inp_attn) {
+            res->t_layer_inp[il] = cur;
+            cb(res->t_layer_inp[il], "layer_inp", il);
+        }
 
         ggml_build_forward_expand(gf, cur);
 

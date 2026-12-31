@@ -9,7 +9,7 @@ from torch import Tensor
 import gguf
 import numpy as np
 
-from .base import ModelBase
+from .base import ModelBase, TextModel
 from .qwen import _LinearAttentionVReorderBase, _Qwen35MRopeMixin
 from .qwen3vl import Qwen3VLVisionModel
 
@@ -63,19 +63,22 @@ class Qwen4ExpTextModel(_Qwen35MRopeMixin, _LinearAttentionVReorderBase):
         # no tokenizer.json at the root: load the one in tokenizer-compat/
         compat = self.dir_model / "tokenizer-compat"
         if (self.dir_model / "tokenizer.json").is_file() or not (compat / "tokenizer.json").is_file():
-            super().set_vocab()
+            TextModel.set_vocab(self)  # not super(): DFlashModel calls this for its own instances
             return
         dir_model = self.dir_model
         self.dir_model = compat
         try:
-            super().set_vocab()
+            TextModel.set_vocab(self)  # not super(): DFlashModel calls this for its own instances
         finally:
             self.dir_model = dir_model
 
     def get_vocab_base_pre(self, tokenizer) -> str:
-        res = super().get_vocab_base_pre(tokenizer)
+        return self._qwen4_vocab_pre(self.dir_model, super().get_vocab_base_pre(tokenizer))
+
+    @staticmethod
+    def _qwen4_vocab_pre(dir_model, res: str) -> str:
         # Qwen4 hashes like Qwen3.5 but is tiktoken-encoded (ignore_merges)
-        tokenizer_json = self.dir_model / "tokenizer.json"
+        tokenizer_json = dir_model / "tokenizer.json"
         if res == "qwen35" and tokenizer_json.is_file():
             with open(tokenizer_json, encoding="utf-8") as f:
                 if json.load(f).get("model", {}).get("ignore_merges"):

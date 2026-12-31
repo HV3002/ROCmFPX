@@ -1147,6 +1147,26 @@ struct common_speculative_impl_draft_dflash : public common_speculative_impl {
             llama_set_embeddings_layer_inp(ctx_tgt, (uint32_t) target_layer_ids[k], true);
         }
 
+        // the hidden state the draft was trained on: the layer input (default) or the attention input
+        {
+            char tap[32]  = {};
+            char arch[32] = {};
+            if (llama_model_meta_val_str(model_dft, "dflash.target_feature_tap", tap, sizeof(tap)) < 0) {
+                // the Qwen4-35B-A3B (40 layers) drafts read the attention input, but files without the key do not say so
+                const bool is_qwen4_35b = llama_model_meta_val_str(model_tgt, "general.architecture", arch, sizeof(arch)) >= 0 &&
+                    std::strcmp(arch, "qwen4exp") == 0 && llama_model_n_layer(model_tgt) == 40;
+                std::strcpy(tap, is_qwen4_35b ? "attn_input" : "layer_input");
+            }
+            if (std::strcmp(tap, "attn_input") == 0) {
+                if (!llama_set_embeddings_layer_inp_attn(ctx_tgt, true)) {
+                    throw std::runtime_error("DFlash: the draft reads the attention input, which this target does not expose");
+                }
+            } else if (std::strcmp(tap, "layer_input") != 0) {
+                throw std::runtime_error(std::string("DFlash: unknown target_feature_tap: ") + tap);
+            }
+            LOG_INF("%s: - target_feature_tap=%s\n", __func__, tap);
+        }
+
         // DFlash2 reads its selector lattice from h_nextn and never consumes raw logits.
         llama_set_embeddings_nextn(ctx_dft, true, /*masked*/ !is_dflash2 && !is_lilicorr);
         llama_set_causal_attn(ctx_dft, causal_attn); // DFlash needs non-causal attention unless the model says otherwise
