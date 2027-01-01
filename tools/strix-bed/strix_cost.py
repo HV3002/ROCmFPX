@@ -43,7 +43,7 @@ class Reader:
     def need(self, n):
         while len(self.buf) < self.pos + n:
             want = max(len(self.buf), 4 << 20)
-            if self.remote:
+            if self.f is None:
                 req = urllib.request.Request(self.src, headers={
                     'Range': 'bytes=%d-%d' % (len(self.buf), len(self.buf) + want - 1), 'User-Agent': 'strix-bed'})
                 chunk = urllib.request.urlopen(req, timeout=120).read()

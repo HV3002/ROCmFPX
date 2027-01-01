@@ -46,6 +46,7 @@ env:
 
 jobs:
   cpu-x64-high-perf:
+    if: ${{ github.repository == 'ggml-org/llama.cpp' }}
     runs-on: [self-hosted, Linux, X64]
 
     steps:
@@ -59,6 +60,7 @@ jobs:
           LLAMA_ARG_THREADS=$(nproc) GG_BUILD_HIGH_PERF=1 GG_BUILD_EXTRA_TESTS_0=1 bash ./ci/run.sh ~/results/llama.cpp ~/mnt/llama.cpp
 
   cpu-arm64-high-perf-graviton4:
+    if: ${{ github.repository == 'ggml-org/llama.cpp' }}
     runs-on: ah-ubuntu_24_04-c8g_8x
 
     steps:
