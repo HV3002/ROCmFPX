@@ -67,8 +67,9 @@ jobs:
         run: |
           git clone https://github.com/emscripten-core/emsdk.git
           cd emsdk
-          ./emsdk install latest
-          ./emsdk activate latest
+          # newer versions do not compile this Dawn tag
+          ./emsdk install 6.0.9
+          ./emsdk activate 6.0.9
 
       - name: Fetch emdawnwebgpu
         run: |

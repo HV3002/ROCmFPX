@@ -94,7 +94,7 @@ def main() -> None:
         args.output.parent.mkdir(parents=True, exist_ok=True)
         args.output.write_text(text, encoding="utf-8")
     else:
-        print(text, end="")
+        print(text, end="")  # noqa: NP100
 
 
 if __name__ == "__main__":

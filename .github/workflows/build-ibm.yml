@@ -45,6 +45,7 @@ env:
 jobs:
   ubuntu-24-s390x:
     name: ubuntu-24-s390x (VXE ${{ matrix.vxe }})
+    if: ${{ github.repository == 'ggml-org/llama.cpp' }}
     runs-on: ubuntu-24.04-s390x
 
     strategy:
@@ -116,6 +117,7 @@ jobs:
 
   ubuntu-26-zdnn-s390x:
     name: ubuntu-26-zdnn-s390x
+    if: ${{ github.repository == 'ggml-org/llama.cpp' }}
     runs-on: ubuntu-24.04-s390x
     container: ubuntu:26.04  # required to get GCC 15.1 and binutils 2.44
     defaults:
@@ -155,6 +157,7 @@ jobs:
           time cmake --build build --config Release -j $(nproc)
 
   ubuntu-24-ppc64le:
+    if: ${{ github.repository == 'ggml-org/llama.cpp' }}
     runs-on: ubuntu-24.04-ppc64le
 
     steps:

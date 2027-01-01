@@ -48,6 +48,7 @@ env:
 
 jobs:
   build-cmake-pkg:
+    if: ${{ github.repository == 'ggml-org/llama.cpp' }}
     uses: ./.github/workflows/build-cmake-pkg.yml
 
   ubuntu:
@@ -198,6 +199,12 @@ jobs:
         id: install_ninja
         run: |
           choco install ninja
+
+      - name: Install LLVM
+        shell: pwsh
+        run: |
+          choco install llvm --version=22.1.8 -y
+          echo "C:\Program Files\LLVM\bin" >> $env:GITHUB_PATH
 
       - name: Build
         id: cmake_build

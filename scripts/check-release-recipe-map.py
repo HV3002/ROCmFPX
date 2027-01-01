@@ -88,4 +88,4 @@ for mixed_repo in (
     if repo_counts[mixed_repo] != 2:
         fail(f"mixed repository {mixed_repo!r} must map exactly two artifacts")
 
-print(f"release recipe map check passed ({len(rows)} artifacts)")
+print(f"release recipe map check passed ({len(rows)} artifacts)")  # noqa: NP100
